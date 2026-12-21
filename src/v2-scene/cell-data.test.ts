@@ -186,6 +186,17 @@ describe('CellDataStore', () => {
     store.dispose()
   })
 
+  it('can leave a ride while a background road retry has no waiting caller', async () => {
+    const { fetchers } = fakes({ roads: async () => null })
+    const store = new CellDataStore(proj, 'medium', fetchers)
+    await store.ensure(C, 0)
+    expect(store.reaskRoads(C, Infinity)).toBe('loading')
+    store.dispose()
+    // Let the pending retry finish. An unhandled rejection here fails the suite.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(store.reaskRoads(C)).toBe('none')
+  })
+
   it('dispose aborts the fetches in flight', async () => {
     let signal: AbortSignal | null = null
     const { fetchers } = fakes({ dem: (_k, s) => { signal = s; return new Promise(() => {}) } })

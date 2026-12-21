@@ -603,6 +603,11 @@ export class CellDataStore {
         rec.data = data
         return data
       })()
+      // This background retry returns a status. It may have no ensure() caller when
+      // leaving a ride. Observe cancellation here, preserving the original promise for callers.
+      void rec.promise.catch((error) => {
+        if (error?.name !== 'AbortError') console.error('Road tile retry failed', error)
+      })
       return 'loading'
     }
     if (rec.data && !rec.data.graph.roadsOk) {

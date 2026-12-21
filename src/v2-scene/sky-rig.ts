@@ -1,11 +1,13 @@
 // World v2 sky rig (job J13): the sky dome, the sun and its light, the weather, the wind, the clouds, the skyline and the snow.
 //
-// v1 builds these inside world-scene.ts next to its post pass; v2 has no post pass, so this wraps the same builders (gouache.ts
+// v1 builds these inside world-scene.ts next to its post pass; v2 shares its post pass and the same builders (gouache.ts
 // sky and glow, biome-sky.ts, sky-clouds.ts, skyline-scene.ts, snowfall.ts) on the plain scene. Nothing here is per cell: the light,
 // the fog and the wind are scene-wide uniforms, so a weather or light change reaches every live cell and the far rings at once.
 // The clouds and the skyline are keyed on the rider (their window of the route, their distance), not on a cell.
 import { WEATHER2_INFO } from './weather-v2'
 import * as THREE from 'three'
+import { scenicDaylight } from '../shared-scene/scenic-look'
+import { livingLight } from '../shared-scene/living-light'
 import { rideAir } from '../shared-scene/ride-air'
 import { weather2Off } from './weather-v2'
 import { engineDebug } from '../engine/debug'
@@ -73,16 +75,18 @@ export function createSkyRig(o: SkyRigOptions): SkyRig {
     : null
   const lightOf = (spec: V2LightSpec, se: Season): Light => {
     const l = v2NightLightForSpec(spec, se)
-    const b = skyInfo ? biomeSky(l, skyInfo, monthForPick(se, lat), o.baseAlt) : l
+    const local = skyInfo ? biomeSky(l, skyInfo, monthForPick(se, lat), o.baseAlt) : l
+    const n = nightOfSpec(spec)
+    const b = scenicDaylight(local, spec, n)
     if (!weather) return b
     // S5: the weather over the night keeps the night's luma (its greys are day greys)
-    const n = nightOfSpec(spec)
     if (n <= 0) return weatherSky(b, weather)
     const before = mixLight(b, b, 0)
     return nightWeather(before, weatherSky(b, weather), n, weather.sky)
   }
   const L = lightOf(lightSpec, season)
   const sunDir = new THREE.Vector3()
+  const shafts = livingLight(scene, sunDir)
   const shadowCentre = new THREE.Vector3()
   const aimSun = (l: Light) => {
     const el = (l.el * Math.PI) / 180
@@ -217,24 +221,22 @@ export function createSkyRig(o: SkyRigOptions): SkyRig {
   }
   const clearMid = new THREE.Color('#4280e4')
   const clearTop = new THREE.Color('#2055c5')
-  const skyBounce = new THREE.Color('#ffeacf')
-  const groundBounce = new THREE.Color('#ae995d')
   /** A light into the sun, the sky light, the fog, the dome and the glow (`nightNow`: the night share of the light being applied) */
   const applyLight = (l: Light) => {
     NIGHT_UNIFORMS.night.value = nightNow
     NIGHT_STATE.night = nightNow
     NIGHT_STATE.part = nightNow > 0.999 ? 'night' : nightNow > 0 ? 'blue hour' : 'day'
-    // Warm diffuse fill in direct daylight. Keep the forecast and twilight tints.
+    // The daylight sky tint fades with cloud cover and twilight.
     const clear = !weather?.sky || weather.sky === 'partly' || weather.sky === 'clear'
     const day = clear ? smoothstep(10, 30, l.el) * (1 - nightNow) * (1 - (weather?.cloud ?? 0)) : 0
-    hemi.color.copy(l.hemiSky).lerp(skyBounce, day * 0.37)
-    hemi.groundColor.copy(l.hemiGround).lerp(groundBounce, day * 0.4)
-    hemi.intensity = l.hemiI * Math.PI * (1 + 0.16 * day)
+    hemi.color.copy(l.hemiSky)
+    hemi.groundColor.copy(l.hemiGround)
+    hemi.intensity = l.hemiI * Math.PI
     sun.color.copy(l.sun)
     sun.intensity = l.sunI * Math.PI
     // Crisper sun shadows by day, soft at dawn and dusk; never black (v1 world-scene.ts)
     // (the moon is a soft key: the shadows stay gentle at night)
-    sun.shadow.intensity = (0.65 + 0.13 * smoothstep(15, 35, l.el) - 0.07 * day) * (1 - 0.35 * nightNow)
+    sun.shadow.intensity = (0.65 + 0.13 * smoothstep(15, 35, l.el)) * (1 - 0.35 * nightNow)
     aimSun(l)
     FX.hFog.value.x = l.haze
     FX.rimColor.value.copy(l.rim)
@@ -340,12 +342,14 @@ export function createSkyRig(o: SkyRigOptions): SkyRig {
       }
       WIND_UNIFORMS.windK.value = Math.max(0, Math.min(3, strength))
     },
-    update(dt, rider, camera, s, track, sheltered) {
+    update(dt, rider, camera, s, track, sheltered, scape = 0) {
       const range = visibilityScale(weather?.sky)
       if (visibility !== range) {
         visibility = approach(visibility, range, dt, 8, 6)
         weatherFog()
       }
+      const fair = !weather || weather.sky === 'clear' || weather.sky === 'partly'
+      shafts.update(o.reducedMotion ? 0 : dt, rider, scape, fair && !sheltered && nightNow === 0)
       air.update(dt, season, weather?.sky, nightNow, sheltered || weather2Off(), rider, WEATHER2_INFO.wet, weather?.haze, weather?.cloud)
       if (lightK < 1) {
         lightK = Math.min(1, lightK + Math.min(0.1, dt) / LIGHT_FADE_S)
@@ -425,6 +429,7 @@ export function createSkyRig(o: SkyRigOptions): SkyRig {
       }
     },
     dispose() {
+      shafts.dispose()
       air.dispose()
       unbindLongViewDome((sky.material as THREE.ShaderMaterial).uniforms)
       for (const m of [sky, glow, snow]) {

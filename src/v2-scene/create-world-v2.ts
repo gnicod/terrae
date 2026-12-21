@@ -9,7 +9,6 @@
 // the start and finish arches are a separate mesh (route-overlay.ts), and the rider, cameras, look-around and
 // physics are v1's (rider-rig.ts). swapAhead cuts the route again from a junction on without touching a cell.
 import type { WorldDevProbe, HudState, SwapResult, SwapSources, WorldHandle, WorldOptions, RouteWorld, RaceRig, RaceRigFactory, CameraTake } from '../engine/route-contracts'
-import { scenicAmount, scenicLight } from '../shared-scene/scenic-look'
 import { RideResolution } from '../shared-scene/ride-resolution'
 import { needsRidePacing, RidePacer } from './ride-pacer'
 import { CLOUD_SHADOW, CLOUD_SHADOW_N } from '../shared-scene/cloud-shadow'
@@ -1200,7 +1199,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   const reducedMotion = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const sky = createSkyRig({
     scene, renderer, canvas, sun, hemi, proj, points, baseAlt: points[0]?.elevation ?? 0, season: look.season, light: opts.light,
-    nearFogM: det.fogNearM, farFogM: det.fogFarM, onLight: (l) => { lightNow = scenicLight(l, scenicAmount(l, NIGHT_UNIFORMS.night.value)); pushAir(); traffic.setSunElevation(l.el - 60 * NIGHT_UNIFORMS.night.value) },
+    nearFogM: det.fogNearM, farFogM: det.fogFarM, onLight: (l) => { lightNow = l; pushAir(); traffic.setSunElevation(l.el - 60 * NIGHT_UNIFORMS.night.value) },
     cloudSea: det.tier !== 'low',
     onDeck: (amt, top) => { post.setValleyFog(amt, top); canvas.dataset.deck = `${amt.toFixed(2)} ${Math.round(top)}` }, demAt: (x, z) => { const h = groundQ.heightAt(x, z); return Number.isFinite(h) ? h : null }, reducedMotion,
   })
@@ -1508,7 +1507,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
         }
       },
       sky: (dt) => {
-        sky.update(dt, riderPos, camera, pose.s, ot.track, hud.tunnel)
+        sky.update(dt, riderPos, camera, pose.s, ot.track, hud.tunnel, hud.scape)
         const weather = sky.weather?.sky
         const fair = (!weather || weather === 'clear' || weather === 'partly') && (lightNow?.el ?? 0) > 8 && NIGHT_UNIFORMS.night.value < .1
         meadow.update(hud.x, hud.z, reducedMotion ? 0 : dt, look.season, fair, !hud.tunnel && (!opening || opening.phase === 'done'))

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import type { Light } from './gouache'
+import type { SunLightV2, TimeOfDayV2 } from '../shared/sun'
 
 // The art direction of the ride-biomes concept frames: a cornflower sky that stays blue to the
 // horizon through ACES, warm sun, cool blue shadows, crisp mid-ground and aerial haze only on
@@ -53,3 +54,21 @@ export function scenicAmount(l: Pick<Light, 'el'>, night = 0): number {
 
 /** Fog for a scenic course: clear for the first few hundred metres, the ridges painted into the sky beyond */
 export const SCENIC_FOG = { near: 450, far: 7000 }
+
+/** Shared by Virtual Worlds and V2. Apply before weather so clouds can still block the sun.
+ * Only the midday preset changes elevation. Solar and manual angles stay exact. */
+export function scenicDaylight(light: Light, spec: TimeOfDayV2 | SunLightV2, night = 0): Light {
+  const base = spec === 'midday' ? {
+    ...light,
+    el: 36,
+    sunI: light.sunI * 1.15,
+    hemiGround: light.hemiGround.clone().lerp(C('#a59186'), 0.6),
+  } : light
+  const result = scenicLight(base, scenicAmount(base, night))
+  if (result !== base && (spec === 'golden' || spec === 'dawn' || spec === 'morning')) {
+    result.grade.godRays = base.grade.godRays
+    result.grade.bloom = base.grade.bloom * 0.95
+    result.grade.halo = base.grade.halo
+  }
+  return result
+}

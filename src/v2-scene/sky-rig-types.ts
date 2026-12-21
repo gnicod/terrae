@@ -44,7 +44,7 @@ export interface SkyRig {
   setBiome(biome: BiomeId): void
   setWind(toX: number, toZ: number, strength: number): void
   /** Per frame: the light grade, the dome and the clouds about the rider, the skyline against the camera */
-  update(dt: number, rider: THREE.Vector3, camera: THREE.Camera, s: number, track: Track, sheltered?: boolean): void
+  update(dt: number, rider: THREE.Vector3, camera: THREE.Camera, s: number, track: Track, sheltered?: boolean, scape?: number): void
   /** J13d: the fog distances of another detail tier (v1's DETAIL_LEVELS fogNearM / fogFarM; the weather scales them) */
   setFogDistances(nearM: number, farM: number): void
   /** J13d phase 3: the opening's aerial view (0) easing to the ride camera (1): no cumulus up there, the landmarks bigger and nearer; null = the ride */

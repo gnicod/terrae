@@ -1,7 +1,7 @@
 // World v2 PF1: the paint of the Painted Facets look, per biome. Two parts, both pure:
 //   1. worldBiome(): which biome a 2 km look cell is (first matching rule wins, its score is the weight; the
 //      second matching rule is the neighbour it blends with), from biomeAt's BiomeInfo, the cell's land-cover shares and
-//      the house zone. Spec: .claude/council/indoor/world-v2-look-biomes.md section 1.
+//      the house zone.
 //   2. PALETTES / paletteLook(): the Painted Facets rows of section 2.2 (hex strings, like season.ts) x four seasons, as a
 //      BiomeLook the ground painter already understands (ground-look.ts), plus the light character per biome (section 3,
 //      as a modifier on the rider's light part, never a part).

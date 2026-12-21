@@ -1,15 +1,39 @@
-# Terrae engine
+# Terrae
 
-Terrae is a standalone TypeScript engine. The v0.2.0 tag preserves the earlier engine used by Terrae Flight. The engine includes road and terrain streaming, a generic controller interface and shared generated meshes. Regional worlds, bike physics, rider kits, flight controls and application services stay outside this package.
+Build a 3D landscape in the browser with TypeScript and Three.js. Terrae projects geographic routes into metres, samples terrain, streams roads and scenery, and exposes the camera and motion controls to your application.
 
-Run `npm ci`, `npm run typecheck`, `npm run boundary` and `npm test -- --maxWorkers=1`. Consumers need a TypeScript-aware bundler supporting JSON imports and module workers. Keep one copy of Three.js. The optional Vite plugin `terraeModels()` from `@terrae/engine/vite` emits the common binary model pack.
+![The Terrae showcase looking along a mountain road above a lake](docs/lake.jpg)
 
-Use `createEngine(stage, config)` from `@terrae/engine`. Provide local coordinate points, data endpoints, and either a route plugin or a custom controller. The controller supplies its own movement, streaming policy and camera. Poll `loading()` for progress, then call `handle.dispose()` at unmount.
+## Try the lake road
 
-The original source and project-generated geometry are licensed AGPL-3.0-only. See LICENSE. Supply your own licensed terrain, maps, climate and rock data. Display applicable credits from WORLD_DATA_SOURCES. No external tile archives, third-party imagery or ride traces are included. Tests that require these data files stay in RidePlanner.
+Use Node 24, npm 11 and a WebGL 2 browser. From the repository root run
 
-## Private releases
+    npm ci
+    npm run showcase
 
-Run `npm ci`, `npm run check` and `npm pack` from a clean checkout. Use a matching package version and Git tag. Attach the resulting archive to the private GitHub release. The archive includes the TypeScript entry points and compiled Vite plugin. Keep the package private on npm.
+Open [Lac d’Ambre](http://localhost:5188/). Press **Play**, drag the elevation profile or use its arrow keys. Switch **Overlook** and **Sunset** independently. The [example](showcase/main.ts) uses Terrae’s route sampling and generated conifers in a small Three.js scene. Its terrain and route are synthetic. It needs no account, map keys or API.
 
-Consumers can install the archive with `npm install ./terrae-engine-0.3.0.tgz`. Use the named exports in package.json for application code. The `@terrae/engine/tooling/*` paths support offline probes and test scenes and may change between releases. Exclude `@terrae/engine` from Vite dependency optimization so Vite processes module workers.
+![Overlook camera at sunset with the road following the shoreline](docs/overlook.jpg)
+
+Use `npm run build:showcase` to generate `showcase/dist/`. Serve that directory over HTTP. The example is separate from the engine package.
+
+## Use Terrae in another project
+
+Download the package archive from [releases](https://github.com/gnicod/terrae/releases) or build one with `npm pack` after installing dependencies. For v0.3.0, run this in the consuming project with the release archive in its root.
+
+    npm install ./terrae-engine-0.3.0.tgz three@^0.186.1
+    npm install -D @types/three@^0.186.0
+
+Use a bundler with TypeScript, JSON and module worker support. Keep a single copy of Three.js. In Vite, add `'@terrae/engine'` to `optimizeDeps.exclude` so workers pass through Vite's normal transform.
+
+| Goal | Start here |
+| --- | --- |
+| Sample a path or build an elevation profile | [Routes](routes.ts) |
+| Use generated trees and procedural colours | [Scene kit](scene-kit.ts) |
+| Build a streamed world with your own controller | [Engine](index.ts) and [controller contract](src/v2-scene/controller.ts) |
+| Connect maps and elevation | [Sources](sources.ts) and [data endpoints](src/engine/endpoints.ts) |
+| Package model geometry | [Content](content.ts) and [Vite plugin](vite.ts) |
+
+[Architecture and examples](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Attribution](NOTICE.md)
+
+Original code and project-generated geometry are AGPL-3.0-only. Applications supply their own licensed geographic data. [RidePlanner](https://github.com/gnicod/rideplanner) is one consumer and owns its cycling systems and fictional worlds.

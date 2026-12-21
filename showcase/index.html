@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terrae · Lac d'Ambre</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <canvas aria-label="Procedural alpine lake and mountain road"></canvas>
+  <header>
+    <strong><svg viewBox="0 0 42 32" width="40" fill="currentColor"><path d="M0 29 16 3l4 7L8 29zm12 0L28 4l14 25H23l4-7h4l-3-5-8 12Z"/></svg>Terrae</strong>
+    <nav aria-label="Scene">
+      <button id="light" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>Sunset</button>
+      <button id="view" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m2 17 6-10 4 6 4-9 6 13ZM2 21h20"/></svg>Overlook</button>
+    </nav>
+  </header>
+  <main>
+    <div class="info">
+      <div><small>01 &nbsp; / &nbsp; Alpine lake</small><h1>Lac d’Ambre</h1></div>
+      <dl>
+        <div><dt>Distance</dt><dd id="distance"></dd></div>
+        <div><dt>Elevation</dt><dd id="height"></dd></div>
+        <div><dt>Grade</dt><dd id="grade"></dd></div>
+      </dl>
+    </div>
+    <div class="transport">
+      <button id="play" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M6 3v18l15-9Z"/></svg></button>
+      <div class="profile">
+        <svg viewBox="0 0 600 50" preserveAspectRatio="none"><path id="line"/></svg>
+        <input aria-label="Position on route" type="range" min="0" max="1000" value="65">
+      </div>
+      <span id="end"></span>
+    </div>
+  </main>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

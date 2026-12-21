@@ -1,6 +1,6 @@
 // World v2 F3 forest skirt, pure: a wood that faces the rider's road meets the open ground in a low band of shrub domes, 4-8 m deep, in
 // clusters of 3-7 with 2-5 m gaps, not in a hard wall of trunks. The domes are F1 kit items (the same shapes, tones and fade), so they merge
-// into the verge kit's sector meshes: no new material, no new call (spec: .claude/council/indoor/world-v2-fullness.md F3).
+// into the verge kit's sector meshes: no new material, no new call.
 import { runSync, type Steps } from '../shared/steps'
 import { tangentAt, trackAt } from '../shared/route-track'
 import type { BiomeId } from '../shared/biome-palette'

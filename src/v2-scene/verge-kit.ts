@@ -1,4 +1,4 @@
-// World v2 F1 verge kit, the meshes (spec: .claude/council/indoor/world-v2-fullness.md F1). Seven hand-made shapes in a flat-shaded
+// World v2 F1 verge kit, the meshes. Seven hand-made shapes in a flat-shaded
 // Lambert vertex-colour material, no textures: three boulders (12, 15, 18 triangles) with an 8-triangle twin, three scrub domes (25, 30,
 // 40) with a 12-triangle twin and one stone-line chunk (6 triangles, 2 m) with a 2-triangle twin. The objects of a 160 m sector are
 // merged into ONE mesh (one call per drawn sector): every object carries its full mesh and its low twin, and the fragment shader draws one

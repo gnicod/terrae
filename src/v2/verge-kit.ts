@@ -1,6 +1,6 @@
 // World v2 F1 verge kit, pure: what stands beside the road between the 0.1-0.6 m flowers and the 6-15 m trees. Boulders, scrub domes
-// and a chalky stone line of 0.2-1.8 m, in clusters of 2-5 on both verges, by the biome of the place (spec: .claude/council/indoor/
-// world-v2-fullness.md section 2 and F1). The component (components/world-v2/verge-kit.ts) turns the plan into one merged mesh per
+// and a chalky stone line of 0.2-1.8 m, in clusters of 2-5 on both verges, by the biome of the place.
+// The renderer turns the plan into one merged mesh per
 // sector; this file decides what, where, how big and what colour, and prices it for the ledger.
 import { runSync, type Steps } from '../shared/steps'
 import { tangentAt, trackAt, type Track } from '../shared/route-track'

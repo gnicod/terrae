@@ -10,7 +10,9 @@
     "typecheck": "tsc -b",
     "boundary": "node tools/engine-boundary.mjs --check",
     "check": "npm run typecheck && npm run boundary && npm test",
-    "prepack": "esbuild vite.ts --format=esm --platform=node --outfile=dist/vite.js"
+    "prepack": "esbuild vite.ts --format=esm --platform=node --outfile=dist/vite.js",
+    "showcase": "vite showcase --port 5188 --strictPort",
+    "build:showcase": "tsc -p showcase --noEmit && vite build showcase --base=./"
   },
   "exports": {
     "./capture-canvas": "./capture-canvas.ts",

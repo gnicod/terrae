@@ -1,0 +1,6 @@
+export { type AttrSink } from './src/engine/attr-sink'
+export { type LocalProjection, metresPerDegLat, metresPerDegLng } from './src/shared/projection'
+export { cellFromKey, cellIndexOf, cellIndexX, cellIndexY, cellKeyOfIndex, cellOf, type CellId } from './src/v2/cells'
+export { BEHIND_COS, HEADING_BIAS, R0_RADIUS, R1_RADIUS, type Ring } from './src/v2/cell-plan'
+export { capsFor, type TierCaps } from './src/v2/cell-budget'
+export { rng } from './src/v2/cell-flora'

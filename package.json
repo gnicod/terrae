@@ -1,0 +1,72 @@
+{
+  "name": "@terrae/engine",
+  "version": "0.3.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "Streamed 3D terrain, roads and scenery for browser games",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -b",
+    "boundary": "node tools/engine-boundary.mjs --check",
+    "check": "npm run typecheck && npm run boundary && npm test",
+    "prepack": "esbuild vite.ts --format=esm --platform=node --outfile=dist/vite.js"
+  },
+  "exports": {
+    "./capture-canvas": "./capture-canvas.ts",
+    "./content": "./content.ts",
+    "./contracts": "./contracts.ts",
+    "./core": "./core.ts",
+    "./dem": "./dem.ts",
+    "./environment": "./environment.ts",
+    "./graphics": "./graphics.ts",
+    ".": "./index.ts",
+    "./landscape": "./landscape.ts",
+    "./model-packs": "./model-packs.ts",
+    "./network": "./network.ts",
+    "./renderer": "./renderer.ts",
+    "./routes": "./routes.ts",
+    "./scene": "./scene.ts",
+    "./sources": "./sources.ts",
+    "./stream": "./stream.ts",
+    "./vite": {
+      "types": "./vite.ts",
+      "default": "./dist/vite.js"
+    },
+    "./scene-kit": "./scene-kit.ts",
+    "./simulation": "./simulation.ts",
+    "./streaming": "./streaming.ts",
+    "./tooling/*": "./src/*.ts"
+  },
+  "files": [
+    "*.ts",
+    "src",
+    "!vitest.config.ts",
+    "!src/**/*.test.ts",
+    "LICENSE",
+    "README.md",
+    "dist/vite.js",
+    "!src/**/__fixtures__"
+  ],
+  "dependencies": {
+    "@mapbox/vector-tile": "^3.0.0",
+    "delaunator": "^5.1.0",
+    "pbf": "^5.1.2"
+  },
+  "peerDependencies": {
+    "three": "^0.186.1"
+  },
+  "sideEffects": [
+    "./src/**"
+  ],
+  "devDependencies": {
+    "@types/delaunator": "^5.0.3",
+    "@types/node": "^24.10.1",
+    "@types/three": "^0.186.0",
+    "esbuild": "^0.27.2",
+    "three": "^0.186.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4",
+    "vitest": "^4.1.11"
+  }
+}

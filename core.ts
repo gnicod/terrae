@@ -1,0 +1,6 @@
+export { type EngineDebug, type EngineDevHooks, type HideSource, NO_DEBUG, engineDebug, setEngineDebug } from './src/engine/debug'
+export { type DataEndpoints, OPENFREEMAP_TILEJSON, hiresTemplate } from './src/engine/endpoints'
+export { ROADS_BACKOFF_MS, ROADS_RETRY_BUDGET_MS, ROADS_TRIES, type RoadsFetcher, type RoadsTile, type Sleep, fetchTile, roadsFetcher } from './src/engine/roads-source'
+export { type RoutePoint } from './src/engine/route-point'
+export { BUDGET_FLOOR_MS, BodyMeter, FRAME_TARGET_MS } from './src/engine/stream-budget'
+export { type TileId, tileFor } from './src/engine/tile-math'

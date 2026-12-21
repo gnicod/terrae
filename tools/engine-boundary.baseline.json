@@ -1,0 +1,14 @@
+{
+  "note": "tools/engine-boundary.mjs: counts may only go down (--update after a cut)",
+  "counts": {
+    "engineToApp": 0,
+    "engineToAppTests": 0,
+    "closureAppDirect": 0,
+    "closureAppAll": 0,
+    "importMetaEnv": 0,
+    "closureLocation": 0,
+    "closureStorage": 0,
+    "closureDevGlobals": 0,
+    "closureEnv": 0
+  }
+}

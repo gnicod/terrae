@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.lib.tsbuildinfo",
+    // the engine reads no import.meta.env and no Node API: no ambient types at all
+    "types": []
+  },
+  "include": ["src", "*.ts"],
+  "exclude": ["src/**/*.test.ts", "vite.ts", "vitest.config.ts"]
+}

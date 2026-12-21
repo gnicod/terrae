@@ -1,0 +1,5 @@
+export { WORLD_DATA_SOURCES, focusSourcesLink } from './src/shared-scene/data-sources'
+export { type ExtraKind, type WorldExtra, type WorldExtrasSource, createWorldExtrasSource, extrasCover } from './src/shared-scene/extras-source'
+export { browserHiresFetcher, createHiresTerrain, hiresOptionsFor } from './src/shared-scene/hires-terrain-source'
+export { type ChunkTiles, TileStore, chunkTiles } from './src/shared-scene/tile-store'
+export { type LoadProgress, type MapLines } from './src/shared-scene/world-data'

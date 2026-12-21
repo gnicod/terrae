@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { SCAPE } from '../shared/soundscape'
 import { lightFor } from './gouache'
 import { weatherSky } from './biome-sky'
-import { scenicDaylight } from './scenic-look'
+import { scenicDaylight, scenicLight } from './scenic-look'
 import { livingLight } from './living-light'
 
 describe('Virtual Worlds and real-road lighting', () => {
@@ -22,7 +22,7 @@ describe('Virtual Worlds and real-road lighting', () => {
     const result = scenicDaylight(light, 'midday')
     expect(result.el).toBe(36)
     expect(result.az).toBe(light.az)
-    expect(result.sunI).toBeCloseTo(light.sunI * 1.15)
+    expect(result.sunI).toBeCloseTo(scenicLight(light).sunI * 1.15)
     expect(scenicDaylight(light, 'night', 1)).toBe(light)
   })
 

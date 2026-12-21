@@ -62,7 +62,10 @@ vec3 roadSheen(vec3 n) { vec3 hv = normalize(sunDirView + normalize(vViewPositio
 const BRUSH_ASPHALT = `  if (id < 0.5) {
     // Brush patches run along the carriageway. Fade the narrow bands with distance.
     float brush = (rpHash(floor(uv * vec2(2.6, 0.16))) - 0.5) * rsFade(uv, vec2(.4, 6.));
-    float grain = (rpHash(floor(w * 24.0)) - 0.5) * rsFade(w, vec2(0.055));
+    // Blend fine aggregate with a softer wash. A square grid of hash
+    // samples alone reads like paving stones from the chase camera.
+    float grain = (rpHash(floor(w * 39.0)) - 0.5) * rsFade(w, vec2(0.035)) * .42
+      + (rpNoise(w * 3.7) - 0.5) * rsFade(w, vec2(.27)) * .55;
     float wheel = smoothstep(0.04, 0.23, abs(abs(uv.x) - halfW * 0.52));
     // Occasional narrow resurfacing cuts, with a warmer feather of grit
     // where the asphalt meets the shoulder. Anchor them in road metres.

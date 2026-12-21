@@ -3,7 +3,7 @@
 // Full trees: one InstancedMesh per species (at most MAX_SPECIES a cell; the rarer ones take the likeliest species of
 // their leaf kind), the v1 species geometry and tree material (wind sway, snow on tiers, bare limbs by season), a
 // per-instance colour from the season table and an aBare flag. Cards: all the cell's far trees as one static mesh,
-// two crossed triangles each (two triangles a tree), vertex-coloured by the same table, so a wood on a far slope
+// two crossed planes (two to four triangles a tree), vertex-coloured by the same table, so a wood on a far slope
 // reads as a wood for 12 vertices a tree. Both repaint in pieces when the season or the ground grids change.
 import { nightOff } from './night-flag'
 import { snowCaps, weather2Off } from './weather-v2'
@@ -69,6 +69,7 @@ export function createTreeMats(): TreeMats {
   }
   const depth = bareDepth()
   const card = lit(windy(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 0.0011, 'card'), 'card')
+  shapeTreeCards(card)
   for (const m of [tree, treeLod, depth, card]) m.userData.shared = true
   const geos = new Map<Species, THREE.BufferGeometry>()
   const lows = new Map<Species, THREE.BufferGeometry>()
@@ -226,46 +227,76 @@ export function treePainter(look: TreePaintLook): TreePaint {
 
 const UP = new THREE.Vector3(0, 1, 0)
 
-/** The foot of a broadleaf card above the ground (y0 stands 0.3 m under it) */
-const CARD_FOOT_M = 0.35
+/** Two crossed planes per tree. Cut the silhouette in local coordinates so
+ * both planes have a grounded trunk, even when wind moves the crown. */
+function shapeTreeCards(card: THREE.Material): void {
+  const prior = card.onBeforeCompile
+  const key = card.customProgramCacheKey()
+  card.onBeforeCompile = (sh, renderer) => {
+    prior.call(card, sh, renderer)
+    sh.vertexShader = 'attribute vec3 aTreeForm; varying vec3 vForm;\n' + sh.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\nvForm = aTreeForm;')
+    sh.fragmentShader = 'varying vec3 vForm;\n' + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+{
+  float x = vForm.x, y = vForm.y;
+  float shape = abs(vForm.z);
+  float crown;
+  float light;
+  if (vForm.z < 0.) {
+    // Layered boughs, with the upper part of each tier catching light.
+    float tier = fract((y - .12) * (3.4 + shape));
+    crown = y < .12 ? -1. : (1. - y) * (1. - tier * .38) - abs(x);
+    light = .81 + .26 * tier;
+  } else {
+    // Three overlapping, chamfered clusters. Short shrubs reach the ground.
+    float base = shape > .1 ? .21 + .12 * shape : 0.;
+    float h = (y - base) / (1. - base);
+    vec2 p = vec2(abs(x + (shape - .6) * .34), abs(h - .65));
+    float top = min(min(.60 - p.x, .35 - p.y), .77 - p.x - p.y);
+    vec2 q = vec2(abs(abs(x) - .42), abs(h - .37 - x * (shape - .55) * .39));
+    float sides = min(min(.53 - q.x, .36 - q.y), .73 - q.x - q.y);
+    crown = max(top, sides);
+    light = .77 + .17 * step(.0, top) + .13 * step(.49, h + x * .26);
+  }
+  if (crown < 0.) {
+    if (abs(x) > .066 - .03 * y || y > .48) discard;
+    diffuseColor.rgb = vec3(.125, .071, .038);
+  } else diffuseColor.rgb *= light;
+}`)
+  }
+  card.customProgramCacheKey = () => key + '|tree-form'
+}
 
-/** Vertices of a card: a needle tree is two crossed triangles (6), a broadleaf two crossed diamonds (12, a round crown on a short trunk) */
 const cardVertCount = (t: TreeSite): number => (SPECIES[t.sp].needles ? 6 : 12)
 
-/** A card's crossed planes: base half width and apex height by species size; returns the vertices written */
-function cardVerts(t: TreeSite, out: Float32Array, o: number): number {
+/** Signed bytes store local width, height and a stable per-tree shape. */
+function cardVerts(t: TreeSite, out: Float32Array, form: Int8Array, o: number): void {
   const info = SPECIES[t.sp]
   const h = info.height * t.s * 1.05
-  const w = Math.max(0.5, info.crownR * t.s * (info.needles ? 0.95 : 1.15))
+  const w = Math.max(0.5, info.crownR * t.s * (info.needles ? 0.95 : 1.2))
   const y0 = t.y - 0.3
-  const c = Math.cos(t.rot)
-  const s = Math.sin(t.rot)
-  let k = o
-  const v = (x: number, y: number, z: number) => {
-    out[k++] = x
-    out[k++] = y
-    out[k++] = z
-  }
-  for (const ang of [0, Math.PI / 2]) {
-    const ca = Math.cos(ang) * c - Math.sin(ang) * s
-    const sa = Math.sin(ang) * c + Math.cos(ang) * s
-    if (info.needles) {
-      v(t.x - ca * w, y0, t.z - sa * w)
-      v(t.x + ca * w, y0, t.z + sa * w)
-      v(t.x, y0 + h, t.z)
-    } else {
-      // Diamond: foot at the trunk (on the ground: it hung 0.2 h up, a floating crown), widest at 55 % of the height, apex at the top
-      const wy = y0 + h * 0.55
-      const ww = w * 1.1
-      v(t.x, y0 + CARD_FOOT_M, t.z)
-      v(t.x + ca * ww, wy, t.z + sa * ww)
-      v(t.x - ca * ww, wy, t.z - sa * ww)
-      v(t.x - ca * ww, wy, t.z - sa * ww)
-      v(t.x + ca * ww, wy, t.z + sa * ww)
-      v(t.x, y0 + h * 0.98, t.z)
+  const c = Math.cos(t.rot), s = Math.sin(t.rot)
+  const shape = info.height < 3 ? 0 : (info.needles ? -1 : 1) * (32 + Math.round(95 * t.k))
+  for (let plane = 0; plane < 2; plane++) {
+    const dx = (plane ? -s : c) * w, dz = (plane ? c : s) * w
+    const vertex = (u: number, v: number) => {
+      form[o] = u * 127
+      form[o + 1] = v * 127
+      form[o + 2] = shape
+      out[o++] = t.x + u * dx
+      out[o++] = y0 + v * h
+      out[o++] = t.z + u * dz
+    }
+    vertex(-1, 0)
+    vertex(1, 0)
+    if (info.needles) vertex(0, 1)
+    else {
+      vertex(1, 1)
+      vertex(-1, 0)
+      vertex(1, 1)
+      vertex(-1, 1)
     }
   }
-  return k - o
 }
 
 /** Build a cell's trees: instanced for the full sites, one merged card mesh for the rest */
@@ -525,11 +556,12 @@ export function* buildCellTrees(sites: readonly TreeSite[], mats: TreeMats): Ste
     for (let i = 0; i < n; i++) at[i + 1] = at[i] + cardVertCount(cardSites[i]) * 3
     const pos = new Float32Array(at[n])
     const col = new Float32Array(at[n])
+    const form = new Int8Array(at[n])
     // Height above the card's foot per vertex: the wind bends a card from there (windy 'card')
     const sway = new Float32Array(at[n] / 3)
     for (let i = 0; i < n; i++) {
       if (pause(i, 128)) yield
-      cardVerts(cardSites[i], pos, at[i])
+      cardVerts(cardSites[i], pos, form, at[i])
       const y0 = cardSites[i].y - 0.3
       for (let o = at[i]; o < at[i + 1]; o += 3) sway[o / 3] = pos[o + 1] - y0
     }
@@ -537,6 +569,7 @@ export function* buildCellTrees(sites: readonly TreeSite[], mats: TreeMats): Ste
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3))
     // P3: every card's normal is straight up: one shared attribute (one GPU buffer) serves every card mesh
     g.setAttribute('normal', upNormals(at[n]))
+    g.setAttribute('aTreeForm', new THREE.BufferAttribute(form, 3, true))
     g.setAttribute('aSway', new THREE.BufferAttribute(sway, 1))
     const colour = new THREE.BufferAttribute(col, 3)
     g.setAttribute('color', colour)
@@ -555,13 +588,8 @@ export function* buildCellTrees(sites: readonly TreeSite[], mats: TreeMats): Ste
           t0 = performance.now()
         }
         const p = pt(cardSites[i])
-        // Dark foot, lit apex, the crown colour between (a diamond's widest vertices are the crown colour)
-        const nv = (at[i + 1] - at[i]) / 3
-        const broad = nv === 12
-        for (let v = 0; v < nv; v++) {
-          const m = v % 6
-          const k = broad ? (m === 0 ? 0.65 : m === 5 ? 1 : 0.9) : (v % 3) === 2 ? 1 : 0.7
-          const o = at[i] + v * 3
+        for (let o = at[i]; o < at[i + 1]; o += 3) {
+          const k = form[o + 1] ? 1.05 : .72
           col[o] = p.c.r * k
           col[o + 1] = p.c.g * k
           col[o + 2] = p.c.b * k

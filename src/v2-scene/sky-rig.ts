@@ -215,19 +215,26 @@ export function createSkyRig(o: SkyRigOptions): SkyRig {
     const w = weather?.sky
     setAlpenglow(l.el, l.sun, sunDir, 0, Number.isFinite(lowest) ? lowest : 0, !w || w === 'partly' ? 1 - 0.4 * (weather?.cloud ?? 0) : 0.1)
   }
+  const clearMid = new THREE.Color('#4280e4')
+  const clearTop = new THREE.Color('#2055c5')
+  const skyBounce = new THREE.Color('#ffeacf')
+  const groundBounce = new THREE.Color('#ae995d')
   /** A light into the sun, the sky light, the fog, the dome and the glow (`nightNow`: the night share of the light being applied) */
   const applyLight = (l: Light) => {
     NIGHT_UNIFORMS.night.value = nightNow
     NIGHT_STATE.night = nightNow
     NIGHT_STATE.part = nightNow > 0.999 ? 'night' : nightNow > 0 ? 'blue hour' : 'day'
-    hemi.color.copy(l.hemiSky)
-    hemi.groundColor.copy(l.hemiGround)
-    hemi.intensity = l.hemiI * Math.PI
+    // Warm diffuse fill in direct daylight. Keep the forecast and twilight tints.
+    const clear = !weather?.sky || weather.sky === 'partly' || weather.sky === 'clear'
+    const day = clear ? smoothstep(10, 30, l.el) * (1 - nightNow) * (1 - (weather?.cloud ?? 0)) : 0
+    hemi.color.copy(l.hemiSky).lerp(skyBounce, day * 0.37)
+    hemi.groundColor.copy(l.hemiGround).lerp(groundBounce, day * 0.4)
+    hemi.intensity = l.hemiI * Math.PI * (1 + 0.16 * day)
     sun.color.copy(l.sun)
     sun.intensity = l.sunI * Math.PI
     // Crisper sun shadows by day, soft at dawn and dusk; never black (v1 world-scene.ts)
     // (the moon is a soft key: the shadows stay gentle at night)
-    sun.shadow.intensity = (0.65 + 0.13 * smoothstep(15, 35, l.el)) * (1 - 0.35 * nightNow)
+    sun.shadow.intensity = (0.65 + 0.13 * smoothstep(15, 35, l.el) - 0.07 * day) * (1 - 0.35 * nightNow)
     aimSun(l)
     FX.hFog.value.x = l.haze
     FX.rimColor.value.copy(l.rim)
@@ -236,8 +243,8 @@ export function createSkyRig(o: SkyRigOptions): SkyRig {
     o.renderer.setClearColor(l.fog)
     fog.color.copy(l.fog)
     const su = (sky.material as THREE.ShaderMaterial).uniforms
-    su.top.value.copy(l.top)
-    su.mid.value.copy(l.mid)
+    su.top.value.copy(l.top).lerp(clearTop, day * .44)
+    su.mid.value.copy(l.mid).lerp(clearMid, day * .66)
     horizonBot(su.bot.value, l.bot, l.fog)
     setRamp(l.el, nightNow)
     su.ramp.value.set(...skyRamp(l.el))

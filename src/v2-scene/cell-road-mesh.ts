@@ -6,14 +6,14 @@
 // shader); that file is bound to the route Track, so the rules are copied, not imported. Rows follow the
 // J4 profile samples (the terrain's road rows hang from the same samples, so ground and strip agree).
 //
-// Clipping: a way is cut at the cell border by the border line itself. A row on the border has its
-// vertices where each offset line of the road band meets the line, computed from the cut segment's own two
-// stations and the border value both cells hold bit for bit, so neighbours cut a road at identical
-// vertices. Other rows are clamped into the cell, so nothing pokes across a border.
+// Clip the full pavement triangles at cell boundaries. A road may run
+// alongside a boundary without its centreline ever entering the cell.
 //
 // Junctions (simplified from lib/world3d/junction-ground.ts, which is bound to the route): where a way
 // ends on another's side its strip stops at the other's edge and the other's shoulder and skirt open on
 // that side; where two ways cross both open. No magenta edge line (the route overlay is J6/J7).
+import type { RouteIndex } from '../shared/route-index'
+import type { Track } from '../shared/route-track'
 import { nightOff } from './night-flag'
 import { engineDebug } from '../engine/debug'
 import { RIDER_LAMP, RIDER_LAMP_GLSL } from './rider-lamp'
@@ -29,7 +29,7 @@ import { pause, runSync, type Steps } from '../shared/steps'
 import type { NetLine } from '../v2/road-network'
 import { STRIP_HALF_M } from '../v2/cell-terrain'
 import { widthAt } from '../v2/road-width'
-import type { ProfileClass, ProfileKind } from '../v2/road-profile'
+import { CLASS_WEIGHT, type ProfileClass, type ProfileKind } from '../v2/road-profile'
 import { ASPHALT } from '../shared/roads'
 import { roadSurfaceId } from '../v2/road-surface'
 import { roadShading } from '../shared-scene/road-material'
@@ -74,7 +74,18 @@ export interface Station {
   mit?: [number, number]
 }
 
+interface JunctionDeck {
+  s: number
+  main: NetLine
+  at: number
+  half: number
+}
+
 export interface JunctionPlan {
+  decks?: JunctionDeck[]
+  corner?: { at: number; half: number }[]
+  deadStart?: boolean
+  deadEnd?: boolean
   /** Metres cut off the start / end of the way (a side road ends at the other's edge) */
   trim0: number
   trim1: number
@@ -135,7 +146,15 @@ export function* junctionPlansSteps(lines: readonly NetLine[]): Steps<Map<number
   const sNode = (l: NetLine, k: number) => l.profile.s[l.profile.nodeAt[k]]
   for (const refs of byNode.values()) {
     if (pause(++visited, 256)) yield
-    if (refs.length < 2) continue
+    if (refs.length === 1) {
+      // A bike starting or turning around at the last node still needs
+      // pavement under the wheel beyond the end of the centreline.
+      const { l, k } = refs[0]
+      const plan = plans.get(l.wayId)!
+      if (k === 0) plan.deadStart = true
+      if (k === l.x.length - 1) plan.deadEnd = true
+      continue
+    }
     for (const a of refs) {
       const pa = plans.get(a.l.wayId)!
       const n = a.l.x.length
@@ -156,10 +175,15 @@ export function* junctionPlansSteps(lines: readonly NetLine[]): Steps<Map<number
           const [mx, mz] = md ?? [0, 0]
           const [ax, az] = away ?? [0, 0]
           const c0 = md && away ? mouthCut(away, md, hb, a.k === 0) : null
-          const cut = c0 ? planMouth(sideL, a.k === 0, STRIP_HALF_M[a.l.cls], mainL, hb, c0) : null
+          const mouth = c0 ? planMouth(sideL, a.k === 0, STRIP_HALF_M[a.l.cls], mainL, hb, c0) : null
+          // A long diagonal across a narrow path can cut away the
+          // entire riding lane on the inside of a curved fork.
+          const cut = mouth && a.l.cls === 'path' && Math.abs(mouth.k) > 2 ? null : mouth
           // A fork (too acute for a cut) starts at the node: its end row lies inside the main's surface, same height, no wedge
           const fork = !cut && !!md && STRIP_HALF_M[a.l.cls] <= hb + FORK_WIDER_M
-          const trim = cut ? cut.t0 : fork ? 0 : hb + 0.4
+          // Cover the small chord error between the sampled main road
+          // and its rendered edge, including the inner side of a bend.
+          const trim = cut ? Math.max(0, cut.t0 - .2) : fork ? 0 : hb - .2
           const sk = cut ? (a.k === 0 ? cut.k : -cut.k) : 0
           const lead = fork ? Math.min(FORK_LEAD_MAX_M, (hb + STRIP_HALF_M[a.l.cls]) / Math.max(0.05, Math.abs(-mz * ax + mx * az))) : 0
           if (a.k === 0) {
@@ -186,12 +210,51 @@ export function* junctionPlansSteps(lines: readonly NetLine[]): Steps<Map<number
       }
     }
     mitreThrough(refs, plans)
+    // A flat side street laid over a sloping main street forms a ledge
+    // across the downhill lane. Carry the main deck across the overlap.
+    const arms = refs.reduce((n, { l, k }) => n + (k === 0 || k === l.x.length - 1 ? 1 : 2), 0)
+    if (arms === 2) {
+      // A sharp bend split across two ways leaves an uncovered sector
+      // between square end rows. Fill just the common road footprint.
+      const [a, b] = refs
+      const plan = plans.get(a.l.wayId)!
+      const mitre = a.k === 0 ? plan.mit0 : plan.mit1
+      const u = awayDir(mouthLine(a.l, a.k), a.k === 0)
+      const v = awayDir(mouthLine(b.l, b.k), b.k === 0)
+      const at = a.l.profile.nodeAt[a.k], bt = b.l.profile.nodeAt[b.k]
+      if (!mitre && u && v && u[0] * v[0] + u[1] * v[1] > -.9999 &&
+          a.l.profile.kind[at] === 'ground' && b.l.profile.kind[bt] === 'ground' &&
+          Math.abs(a.l.profile.y[at] - b.l.profile.y[bt]) < .1) {
+        plan.corner ??= []
+        plan.corner.push({ at, half: Math.min(STRIP_HALF_M[a.l.cls], STRIP_HALF_M[b.l.cls]) })
+      }
+      continue
+    }
+    const weight = (l: NetLine, k: number) => {
+      const plan = plans.get(l.wayId)!
+      const through = k > 0 && k < l.x.length - 1
+      const continuation = k === 0 ? plan.mit0 : plan.mit1
+      return CLASS_WEIGHT[l.cls] + (through ? .25 : continuation ? .125 : 0)
+    }
+    const top = Math.max(...refs.map(r => weight(r.l, r.k)))
+    for (const { l, k } of refs) {
+      if (weight(l, k) >= top || l.profile.straight || l.profile.dive) continue
+      const own = l.profile.nodeAt[k]
+      const plan = plans.get(l.wayId)!
+      for (const main of refs) {
+        if (weight(main.l, main.k) !== top) continue
+        const at = main.l.profile.nodeAt[main.k]
+        if (Math.abs(l.profile.y[own] - main.l.profile.y[at]) > 0.1) continue
+        plan.decks ??= []
+        plan.decks.push({ s: l.profile.s[own], main: main.l, at, half: STRIP_HALF_M[main.l.cls] })
+      }
+    }
   }
   return plans
 }
 
 /** Steepest bend between two ways that end at one node and are mitred (beyond it they end square and overlap) */
-export const MITRE_MAX_RAD = (55 * Math.PI) / 180
+export const MITRE_MAX_RAD = (75 * Math.PI) / 180
 /** Largest skew of a mitred row once taken from its own travel direction (tan 38.7 degrees) */
 const MITRE_SK_MAX = 0.8
 
@@ -207,9 +270,6 @@ function mitreThrough(refs: ReadonlyArray<{ l: NetLine; k: number }>, plans: Map
     const first = r.k === 0
     const p = plans.get(r.l.wayId)!
     if (first ? p.trim0 || p.sk0 : p.trim1 || p.sk1) continue
-    // Too short a way would have its two end rows cross
-    const len = r.l.profile.s.length ? r.l.profile.s[r.l.profile.s.length - 1] : 0
-    if (len < 3 * (STRIP_HALF_M[r.l.cls] + SHOULDER_W + SKIRT_W)) continue
     const u = awayDir(mouthLine(r.l, r.k), first)
     if (u) ends.push({ l: r.l, first, u })
   }
@@ -226,9 +286,16 @@ function mitreThrough(refs: ReadonlyArray<{ l: NetLine; k: number }>, plans: Map
     }
   }
   // Straight on: square ends already meet; a bend steeper than MITRE_MAX_RAD would fold the inner rows
-  if (!best || bestDot < -Math.cos(0.02) || bestDot > -Math.cos(MITRE_MAX_RAD)) return
+  if (!best || bestDot <= -1 + 1e-10 || bestDot > -Math.cos(MITRE_MAX_RAD)) return
   const a = ends[best[0]]
   const b = ends[best[1]]
+  // Test the actual reach of the mitre. Short links at tile cuts are
+  // often nearly straight and can easily accommodate both end rows.
+  const skew = Math.sqrt((1 + bestDot) / (1 - bestDot))
+  for (const { l } of [a, b]) {
+    const half = STRIP_HALF_M[l.cls] + (l.cls === 'path' || l.cls === 'residential' ? 0 : SHOULDER_W + SKIRT_W)
+    if (l.profile.s[l.profile.s.length - 1] < 2 * skew * half + .1) return
+  }
   const mx0 = a.u[0] + b.u[0]
   const mz0 = a.u[1] + b.u[1]
   const ml = Math.hypot(mx0, mz0)
@@ -281,7 +348,7 @@ export function vkink(ps: ArrayLike<number>, py: ArrayLike<number>, s0: number, 
   return false
 }
 
-/** The stations of a way: thinned samples inside the trims, tunnel samples left out */
+/** The stations of a way: thinned samples inside the trims */
 export function stationsOf(l: NetLine, plan: JunctionPlan, far = false): Station[] {
   const p = l.profile
   const n = p.s.length
@@ -290,7 +357,10 @@ export function stationsOf(l: NetLine, plan: JunctionPlan, far = false): Station
   const s0 = plan.trim0
   const s1 = total - plan.trim1
   if (s1 - s0 < 1) return []
-  const stride = STATION_M[l.cls]
+  // A 30 m chord can bypass a shallow bend by more than the
+  // remaining lane of a narrow trail. Keep the samples near the ride
+  // and let thinStations remove only those that stay on the chord.
+  const stride = !far && l.cls === 'path' ? 4 : STATION_M[l.cls]
   const turnRad = far ? TURN_RAD : NEAR_TURN_RAD
   const turnGap = far ? TURN_MIN_GAP_M : NEAR_TURN_MIN_GAP_M
   // A skewed end row reaches this far along the way at its outermost vertex: no station inside that, or the strip folds
@@ -332,8 +402,29 @@ export function stationsOf(l: NetLine, plan: JunctionPlan, far = false): Station
     }
   }
   out.push(at(s1))
+  const extend = (end: Station, next: Station) => {
+    const d = Math.hypot(end.x - next.x, end.z - next.z)
+    if (d < .01 || end.kind !== 'ground') return
+    end.x += (end.x - next.x) / d
+    end.z += (end.z - next.z) / d
+  }
+  if (plan.deadStart) extend(out[0], out[1])
+  if (plan.deadEnd) extend(out[out.length - 1], out[out.length - 2])
   if (plan.sk1) out[out.length - 1].sk = plan.sk1
   if (plan.mit1) out[out.length - 1].mit = plan.mit1
+  if (plan.decks || plan.opens.length) {
+    // Preserve the actual junction position even on a long straight.
+    // Include a row beyond the merge so any crossfall fades locally.
+    const add = (t: number) => {
+      if (t <= s0 + g0 || t >= s1 - g1 || out.some(row => Math.abs(row.s - t) < 1.2)) return
+      out.push(at(t))
+    }
+    for (const o of plan.opens) add((o.s0 + o.s1) / 2)
+    if (plan.decks) for (const { s } of plan.decks) {
+      for (const d of [-16, -10, -5, 0, 5, 10, 16]) add(s + d)
+    }
+    out.sort((a, b) => a.s - b.s)
+  }
   for (const st of out) {
     for (const o of plan.opens) {
       if (st.s >= o.s0 && st.s <= o.s1) {
@@ -342,7 +433,7 @@ export function stationsOf(l: NetLine, plan: JunctionPlan, far = false): Station
       }
     }
   }
-  if (l.widths) return out
+  if (l.widths || plan.decks) return out
   return thinStations(out, stride * STATION_SPAN, far ? STATION_STRAIGHT_M : NEAR_STATION_STRAIGHT_M)
 }
 
@@ -395,6 +486,7 @@ interface CrossVertex {
 }
 
 interface RowFrame {
+  kind: ProfileKind
   x: number
   z: number
   /** Left normal */
@@ -404,11 +496,8 @@ interface RowFrame {
   s: number
   openL: boolean
   openR: boolean
-  /** Border cut: the segment it came from and the axis / value of the line, else null */
-  cut: null | { ax: number; az: number; tx: number; tz: number; axis: 'x' | 'z'; at: number }
-  /** Inner side of a bend: offsets on that side are limited (1 left, -1 right, 0 none) and by how much */
-  inner: 0 | 1 | -1
-  innerMax: number
+  leftMax: number
+  rightMax: number
   /** Junction end row: shift along the travel direction per metre of lateral offset */
   sk: number
 }
@@ -434,18 +523,6 @@ function crossSection(h: number, cls: ProfileClass, far = false): { asphalt: Cro
   }
 }
 
-/** Where the line through (px, pz) along (tx, tz) meets the axis line; null when parallel */
-function meet(px: number, pz: number, tx: number, tz: number, axis: 'x' | 'z', at: number): [number, number] | null {
-  if (axis === 'x') {
-    if (Math.abs(tx) < 1e-9) return null
-    const k = (at - px) / tx
-    return [at, pz + k * tz]
-  }
-  if (Math.abs(tz) < 1e-9) return null
-  const k = (at - pz) / tz
-  return [px + k * tx, at]
-}
-
 export interface RoadMeshBounds {
   minX: number
   minZ: number
@@ -453,19 +530,30 @@ export interface RoadMeshBounds {
   maxZ: number
 }
 
+// Carry each side independently through straight rows, stopping at a
+// junction or a shared cut. The neighbouring cell must own the same seam.
+function easeCaps(rows: RowFrame[], direction: 1 | -1): void {
+  for (let i = direction > 0 ? 1 : rows.length - 2; i >= 0 && i < rows.length; i += direction) {
+    const a = rows[i - direction], b = rows[i]
+    if (a.sk || b.sk || a.openL || a.openR || b.openL || b.openR) continue
+    const fade = .34 * Math.abs(b.s - a.s)
+    b.leftMax = Math.min(b.leftMax, a.leftMax + fade)
+    b.rightMax = Math.min(b.rightMax, a.rightMax + fade)
+  }
+}
+
 /** The frames of the rows of one way inside the bounds, in runs (a run breaks where the road leaves and re-enters or crosses a tunnel) */
-function runsOf(st: Station[], b: RoadMeshBounds, reach: number): RowFrame[][] {
+function runsOf(st: Station[], b: RoadMeshBounds, reach: number, trail: boolean, paveTube: boolean): RowFrame[][] {
   const runs: RowFrame[][] = []
   let cur: RowFrame[] = []
   const flush = () => {
-    if (cur.length >= 2) runs.push(cur)
+    if (cur.length >= 2) {
+      easeCaps(cur, 1)
+      easeCaps(cur, -1)
+      runs.push(cur)
+    }
     cur = []
   }
-  // Strictly inside: a station exactly on a border belongs to neither cell, both cut the neighbouring segments there
-  const inside = (x: number, z: number) => x > b.minX && x < b.maxX && z > b.minZ && z < b.maxZ
-  // A plain row this close to a border has vertices that would be clamped onto it (not where the neighbour puts
-  // them); the cut row takes its place and the strip spans the gap
-  const nearCut = (f: RowFrame, cut: Cut) => Math.abs((cut.axis === 'x' ? f.x : f.z) - cut.at) < reach
   const frame = (k: number): RowFrame => {
     const a = st[Math.max(0, k - 1)]
     const c = st[Math.min(st.length - 1, k + 1)]
@@ -490,10 +578,24 @@ function runsOf(st: Station[], b: RoadMeshBounds, reach: number): RowFrame[][] {
         const dot = (d0x * d1x + d0z * d1z) / (l0 * l1)
         const ang = Math.abs(Math.atan2(cross, dot))
         if (ang > 0.05) {
+          // A single row across a sharp corner shortcuts the whole
+          // outside lane. Sweep its outer edge about the mapped vertex.
+          // Keep enough pavement inside for the centre guide.
+          if (ang > (trail ? .85 : 2) && !s.sk && !s.mit && !s.openL && !s.openR) {
+            const count = Math.ceil(ang / .24)
+            const start = Math.atan2(d0z, d0x)
+            for (let j = 0; j <= count; j++) {
+              const angle = start + Math.sign(cross) * ang * j / count
+              const row = { ...s, lx: -Math.sin(angle), lz: Math.cos(angle), sk: 0,
+                leftMax: cross > 0 ? 1.4 : Infinity, rightMax: cross > 0 ? Infinity : 1.4 }
+              if (j === count) return row
+              cur.push(row)
+            }
+          }
           const radius = (l0 + l1) / 2 / ang
           // The path turns toward its left normal (-tz, tx) when cross > 0: that side is the inside
           inner = cross > 0 ? 1 : -1
-          innerMax = Math.max(0.8, radius * 0.85)
+          innerMax = Math.max(1.55, radius * 0.85)
         }
       }
     }
@@ -503,158 +605,152 @@ function runsOf(st: Station[], b: RoadMeshBounds, reach: number): RowFrame[][] {
       const mL = -tz * s.mit[0] + tx * s.mit[1]
       if (Math.abs(mL) > 0.3) sk = Math.max(-MITRE_SK_MAX, Math.min(MITRE_SK_MAX, (s.mit[0] * tx + s.mit[1] * tz) / mL))
     }
-    return { x: s.x, z: s.z, lx: -tz, lz: tx, y: s.y, s: s.s, openL: s.openL, openR: s.openR, cut: null, inner, innerMax, sk }
+    return { kind: s.kind, x: s.x, z: s.z, lx: -tz, lz: tx, y: s.y, s: s.s, openL: s.openL, openR: s.openR, leftMax: inner === 1 ? innerMax : Infinity, rightMax: inner === -1 ? innerMax : Infinity, sk }
   }
-  let skipUntil: Cut | null = null
+  // Keep the entire cross-section even when its centre is in the next cell.
+  // An oblique end row can reach well beyond the nominal shoulder width.
+  const pad = reach * (2 + MITRE_SK_MAX)
+  const near = (a: Station, c: Station) =>
+    Math.min(a.x, c.x) <= b.maxX + pad && Math.max(a.x, c.x) >= b.minX - pad &&
+    Math.min(a.z, c.z) <= b.maxZ + pad && Math.max(a.z, c.z) >= b.minZ - pad
   for (let k = 0; k < st.length; k++) {
     const s = st[k]
-    const here = s.kind !== 'tunnel' && inside(s.x, s.z)
-    if (here) {
-      const f = frame(k)
-      if (skipUntil && nearCut(f, skipUntil)) {
-        // dropped
-      } else {
-        skipUntil = null
-        cur.push(f)
-      }
-    } else if (cur.length) flush()
-    // The segment to the next station: a cut where it crosses the border
-    if (k + 1 < st.length) {
-      const n = st[k + 1]
-      if (s.kind === 'tunnel' || n.kind === 'tunnel') {
-        if (!here) continue
-        continue
-      }
-      const nin = inside(n.x, n.z)
-      if (here === nin) {
-        if (!here) {
-          // Both outside: the segment may still cross the cell
-          const c = clipSegment(s, n, b, 1e-6)
-          if (c) runs.push([cutFrame(s, n, c.t0, c.cut0), cutFrame(s, n, c.t1, c.cut1)])
-        }
-        continue
-      }
-      const c = clipSegment(s, n, b)
-      if (!c) continue
-      if (here) {
-        // leaving
-        const cf = cutFrame(s, n, c.t1, c.cut1)
-        if (c.cut1) while (cur.length && nearCut(cur[cur.length - 1], c.cut1)) cur.pop()
-        cur.push(cf)
-        flush()
-      } else {
-        // entering: the next stations stay out of the cut's reach too
-        cur = [cutFrame(s, n, c.t0, c.cut0)]
-        skipUntil = c.cut0 ? c.cut0 : null
-      }
-    }
+    if ((paveTube || s.kind !== 'tunnel') && (near(s, st[k - 1] ?? s) || near(s, st[k + 1] ?? s))) cur.push(frame(k))
+    else flush()
   }
   flush()
   return runs
 }
 
-interface Cut {
-  axis: 'x' | 'z'
-  /** The border value the cut lies on */
-  at: number
-}
-
-/** The part of the segment a-b inside the bounds as parameters, and the border each end was cut on */
-function clipSegment(a: Station, b: Station, bb: RoadMeshBounds, minLen = 0): { t0: number; t1: number; cut0: Cut | null; cut1: Cut | null } | null {
-  let t0 = 0
-  let t1 = 1
-  let cut0: Cut | null = null
-  let cut1: Cut | null = null
-  const dx = b.x - a.x
-  const dz = b.z - a.z
-  // p: direction component toward the border, q: distance from the start to it (inward positive)
-  const test = (p: number, q: number, cut: Cut): boolean => {
-    if (Math.abs(p) < 1e-12) return q >= 0
-    const t = q / p
-    if (p < 0) {
-      if (t > t1) return false
-      if (t >= t0) {
-        t0 = t
-        cut0 = cut
-      }
-    } else {
-      if (t < t0) return false
-      if (t <= t1) {
-        t1 = t
-        cut1 = cut
-      }
+// Clip only boundary triangles. Share each new vertex between its incident
+// triangles so interpolated lighting, height and lane paint meet at the seam.
+function clipStrip(src: StripBuf, dst: StripBuf, bounds: RoadMeshBounds) {
+  const planes = [
+    [0, bounds.minX, 1], [0, bounds.maxX, -1],
+    [2, bounds.minZ, 1], [2, bounds.maxZ, -1],
+  ]
+  const cuts = new Map<number, number>()
+  const mapped = new Map<number, number>()
+  const emit = (i: number) => {
+    const old = mapped.get(i)
+    if (old !== undefined) return old
+    const id = dst.sf.length
+    mapped.set(i, id)
+    dst.sf.push(src.sf[i])
+    for (let j = 3 * i; j < 3 * i + 3; j++) {
+      dst.p.push(src.p[j])
+      dst.r.push(src.r[j])
+      dst.c.push(src.c[j])
     }
-    return true
+    return id
   }
-  if (!test(-dx, a.x - bb.minX, { axis: 'x', at: bb.minX })) return null
-  if (!test(dx, bb.maxX - a.x, { axis: 'x', at: bb.maxX })) return null
-  if (!test(-dz, a.z - bb.minZ, { axis: 'z', at: bb.minZ })) return null
-  if (!test(dz, bb.maxZ - a.z, { axis: 'z', at: bb.maxZ })) return null
-  if (t1 - t0 < minLen || t1 < t0) return null
-  return { t0, t1, cut0, cut1 }
-}
-
-/** The frame of the row where segment a-b meets the border at parameter t (cut: the border line it was cut on, null: not a cut) */
-function cutFrame(a: Station, b: Station, t: number, cut: Cut | null): RowFrame {
-  const dx = b.x - a.x
-  const dz = b.z - a.z
-  const len = Math.hypot(dx, dz) || 1
-  const tx = dx / len
-  const tz = dz / len
-  // The centre on the border line, computed from the border value (not from t) so both cells get the same bits
-  let cx = a.x + dx * t
-  let cz = a.z + dz * t
-  let u = t
-  if (cut) {
-    if (cut.axis === 'x') {
-      u = (cut.at - a.x) / dx
-      cx = cut.at
-      cz = a.z + u * dz
-    } else {
-      u = (cut.at - a.z) / dz
-      cz = cut.at
-      cx = a.x + u * dx
+  const stride = src.sf.length + 8 * src.i.length
+  for (let i = 0; i < src.i.length; i += 3) {
+    let polygon = [src.i[i], src.i[i + 1], src.i[i + 2]]
+    for (let k = 0; k < planes.length && polygon.length; k++) {
+      const [axis, edge, sign] = planes[k]
+      const dist = (v: number) => sign * (src.p[3 * v + axis] - edge)
+      if (polygon.every(v => dist(v) >= 0)) continue
+      const next: number[] = []
+      let a = polygon[polygon.length - 1]
+      for (const b of polygon) {
+        const da = dist(a), db = dist(b)
+        if (da * db < 0) {
+          const key = (Math.min(a, b) * stride + Math.max(a, b)) * 4 + k
+          let v = cuts.get(key)
+          if (v === undefined) {
+            v = src.sf.length
+            cuts.set(key, v)
+            const u = da / (da - db)
+            src.sf.push(src.sf[a])
+            for (const attr of [src.p, src.r, src.c]) for (let j = 0; j < 3; j++) {
+              const from = attr[3 * a + j]
+              attr.push(from + (attr[3 * b + j] - from) * u)
+            }
+            src.p[3 * v + axis] = edge
+          }
+          next.push(v)
+        }
+        if (db >= 0) next.push(b)
+        a = b
+      }
+      polygon = next
     }
-  }
-  return {
-    x: cx,
-    z: cz,
-    lx: -tz,
-    lz: tx,
-    y: a.y + (b.y - a.y) * u,
-    s: a.s + (b.s - a.s) * u,
-    openL: a.openL && b.openL,
-    openR: a.openR && b.openR,
-    cut: cut ? { ax: a.x, az: a.z, tx, tz, axis: cut.axis, at: cut.at } : null,
-    inner: 0,
-    innerMax: Infinity,
-    sk: 0,
+    for (let j = 2; j < polygon.length; j++) dst.i.push(emit(polygon[0]), emit(polygon[j - 1]), emit(polygon[j]))
   }
 }
 
 /** Position of a cross-section vertex of a row */
-function vertexAt(f: RowFrame, o: number, b: RoadMeshBounds, ax: { x: number; z: number }): void {
-  if (f.cut) {
-    // Where this offset line of the band meets the border line (identical in the neighbour)
-    const m = meet(f.cut.ax + f.lx * o, f.cut.az + f.lz * o, f.cut.tx, f.cut.tz, f.cut.axis, f.cut.at)
-    if (m) {
-      ax.x = m[0]
-      ax.z = m[1]
-      return
-    }
-  }
-  let oo = o
-  if (f.inner !== 0 && Math.sign(o) === f.inner && Math.abs(o) > f.innerMax) oo = f.innerMax * f.inner
+function vertexAt(f: RowFrame, o: number, ax: { x: number; z: number }): void {
+  const oo = Math.max(-f.rightMax, Math.min(f.leftMax, o))
   // A junction end row is skewed along the side road's travel direction t = (lz, -lx), so it lies on the main's edge
   const sh = f.sk ? oo * f.sk : 0
-  ax.x = Math.min(b.maxX, Math.max(b.minX, f.x + f.lx * oo + f.lz * sh))
-  ax.z = Math.min(b.maxZ, Math.max(b.minZ, f.z + f.lz * oo - f.lx * sh))
+  ax.x = f.x + f.lx * oo + f.lz * sh
+  ax.z = f.z + f.lz * oo - f.lx * sh
+}
+
+// Project onto the local branch only. A nearby switchback or overpass
+// may have the same X/Z, but cannot supply the height of this junction.
+function joinHeight(decks: JunctionDeck[], station: number, x: number, z: number, base: number, lateral: number): number {
+  let best = Infinity, target = base, width = 0, along = 0
+  for (const deck of decks) {
+    if (Math.abs(station - deck.s) >= 16) continue
+    const { main: { sx, sz, profile: { s, y } }, at, half } = deck
+    let first = at
+    while (first > 0 && s[at] - s[first] < 24) first--
+    for (let i = first; i + 1 < s.length && s[i] - s[at] < 24; i++) {
+      const dx = sx[i + 1] - sx[i], dz = sz[i + 1] - sz[i]
+      const u = Math.max(0, Math.min(1, ((x - sx[i]) * dx + (z - sz[i]) * dz) / (dx * dx + dz * dz || 1)))
+      const d = Math.hypot(x - sx[i] - u * dx, z - sz[i] - u * dz)
+      if (d >= best) continue
+      best = d
+      width = half
+      along = Math.abs(station - deck.s)
+      target = y[i] + u * (y[i + 1] - y[i])
+    }
+  }
+  if (best >= width + 5) return base
+  const fade = Math.max(0, (best - width) / 5, (along - 6) / 10)
+  // Keep the crown close to the profile used for terrain carving.
+  // Allow the outer edge to bank across the adjoining road.
+  const drop = Math.min(.45, .08 + .1 * Math.abs(lateral))
+  return base + Math.max(-drop, Math.min(.45, target - base)) * (1 - fade * fade * (3 - 2 * fade))
 }
 
 /** The strips of one way into the buffers */
+export interface RideDeck {
+  track: Track
+  index: RouteIndex
+  drawn?: Uint8Array
+  wayId?: Float64Array
+}
+
+// Tile roads may overlap for several metres without sharing an OSM node.
+// Fade a low ledge down to the ridden pavement. Leave genuine flyovers,
+// the matched way itself and unmatched stretches alone.
+function clearLane(ride: RideDeck, id: number, x: number, z: number, y: number): number {
+  const { track: t, index, drawn, wayId } = ride
+  const { i } = index.nearest(x, z, 7)
+  if (i < 0 || !drawn?.[i] || wayId?.[i] === id) return y
+  let best = Infinity, floor = y
+  for (let j = Math.max(0, i - 1); j <= i && j + 1 < t.n; j++) {
+    if (!drawn[j] || !drawn[j + 1]) continue
+    const dx = t.x[j + 1] - t.x[j], dz = t.z[j + 1] - t.z[j]
+    const u = Math.max(0, Math.min(1, ((x - t.x[j]) * dx + (z - t.z[j]) * dz) / (dx * dx + dz * dz || 1)))
+    const d = Math.hypot(x - t.x[j] - u * dx, z - t.z[j] - u * dz)
+    if (d >= best) continue
+    best = d
+    floor = t.y[j] + u * (t.y[j + 1] - t.y[j])
+  }
+  const rise = y - floor
+  if (best >= 6 || rise <= 0 || rise >= 2) return y
+  const f = Math.max(0, (best - 2) / 4, (rise - 1.3) / .7)
+  return floor + rise * f * f * (3 - 2 * f)
+}
+
 type BankToe = (x: number, z: number, y: number) => number
 
-function addWay(buf: StripBuf, l: NetLine, plan: JunctionPlan, b: RoadMeshBounds, far = false, bank?: BankToe): void {
+function addWay(output: StripBuf, l: NetLine, plan: JunctionPlan, b: RoadMeshBounds, far = false, bank?: BankToe, ride?: RideDeck | null): void {
   const h = STRIP_HALF_M[l.cls]
   const cs = crossSection(h, l.cls, far)
   const toe = bank && !far && cs.skirtL.length && !l.profile.straight && !l.profile.dive &&
@@ -665,12 +761,33 @@ function addWay(buf: StripBuf, l: NetLine, plan: JunctionPlan, b: RoadMeshBounds
   const stations = stationsOf(l, plan, far)
   // Keep the original mouth, cell boundary, bridge and tunnel constraints.
   // Leave the far network at its normal LOD.
-  const inside = (p: Station) => p.x > b.minX + h + 3 && p.x < b.maxX - h - 3 &&
+  const inside = (p: Pick<Station, 'x' | 'z'>) => p.x > b.minX + h + 3 && p.x < b.maxX - h - 3 &&
     p.z > b.minZ + h + 3 && p.z < b.maxZ - h - 3
   const rounded = far ? stations : roundRoadRows(stations, (a, p) => ({ ...a, ...p }),
     (a, c) => a.kind === 'ground' && c.kind === 'ground' && !a.sk && !c.sk && !a.mit && !c.mit &&
       !a.openL && !a.openR && !c.openL && !c.openR && inside(a) && inside(c))
-  for (const run of runsOf(rounded, b, h + 2.5)) {
+  if (plan.corner) for (const { at, half } of plan.corner) {
+    const x = l.sx[at], z = l.sz[at], y = l.profile.y[at]
+    if (x + half < b.minX || x - half > b.maxX || z + half < b.minZ || z - half > b.maxZ) continue
+    const cap = newStripBuf()
+    const sides = 16
+    for (let i = 0; i <= sides; i++) {
+      const angle = 2 * Math.PI * i / sides
+      const radius = i ? half : 0
+      cap.p.push(x + radius * Math.cos(angle), y + (i ? EDGE_Y : CROWN_Y) - .005, z + radius * Math.sin(angle))
+      cap.c.push(ASPHALT_C.r, ASPHALT_C.g, ASPHALT_C.b)
+      cap.sf.push(sid)
+      cap.r.push(0, l.profile.s[at], -1)
+      if (i) cap.i.push(0, i, i % sides + 1)
+    }
+    clipStrip(cap, output, b)
+  }
+  // Keep a queryable deck under the rider and guide all the way through a tube.
+  // The structure floor below it fills the gap from the shoulders to the walls.
+  const paveTube = !far && !l.profile.dive
+  for (const run of runsOf(rounded, b, h + 2.5, l.cls === 'path' && !far, paveTube)) {
+    const buf = run.every(f => !f.sk && inside(f)) ? output : newStripBuf()
+    const decks = plan.decks
     // A group is a strip of vertices per row: `verts` across, joined to the next row's
     const group = (verts: CrossVertex[], gate?: (f: RowFrame) => boolean) => {
       if (verts.length < 2) return
@@ -681,11 +798,14 @@ function addWay(buf: StripBuf, l: NetLine, plan: JunctionPlan, b: RoadMeshBounds
         const first = buf.p.length / 3
         if (ok) {
           const half = l.widths ? widthAt(l.widths, f.s) : h
+          const onDeck = decks?.some(d => Math.abs(f.s - d.s) < 16)
           for (const v of verts) {
             const offset = v.o === 0 ? 0 : v.o + Math.sign(v.o) * (half - h)
-            vertexAt(f, offset, b, tmp)
-            const foot = v.y === SKIRT_Y && toe && !f.cut && !f.sk
-              ? toe(tmp.x, tmp.z, f.y) : f.y + v.y
+            vertexAt(f, offset, tmp)
+            let base = onDeck && decks ? joinHeight(decks, f.s, tmp.x, tmp.z, f.y, offset) : f.y
+            if (ride?.drawn && !far && f.kind === 'ground') base = clearLane(ride, l.wayId, tmp.x, tmp.z, base)
+            const foot = v.y === SKIRT_Y && toe && !f.sk && inside(f)
+              ? toe(tmp.x, tmp.z, base) : base + v.y
             buf.p.push(tmp.x, foot, tmp.z)
             buf.c.push(v.c.r, v.c.g, v.c.b)
             buf.r.push(offset, f.s, v.carriage && f.s >= plan.lead0 && f.s <= total - plan.lead1 ? half : v.c === SHOULDER ? -2 - half : -1)
@@ -710,6 +830,7 @@ function addWay(buf: StripBuf, l: NetLine, plan: JunctionPlan, b: RoadMeshBounds
     group(cs.shoulderR, (f) => !f.openR)
     group(cs.skirtL, (f) => !f.openL)
     group(cs.skirtR, (f) => !f.openR)
+    if (buf !== output) clipStrip(buf, output, b)
   }
 }
 
@@ -830,13 +951,13 @@ ${painted ? '  mfade *= 0.72 + 0.26 * rpHash(floor(vRoadW.xz * 0.86));\n' : ''} 
 }
 
 /** The strips of every line, as one mesh (null when nothing to draw) */
-export function* buildRoadMesh(lines: readonly NetLine[], bounds: RoadMeshBounds, material: THREE.Material, far?: ReadonlySet<number>, bank?: BankToe): Steps<THREE.Mesh | null> {
+export function* buildRoadMesh(lines: readonly NetLine[], bounds: RoadMeshBounds, material: THREE.Material, far?: ReadonlySet<number>, bank?: BankToe, ride?: RideDeck | null): Steps<THREE.Mesh | null> {
   const plans = yield* junctionPlansSteps(lines)
   const buf = newStripBuf()
   let mark = performance.now()
   for (const l of lines) {
     // Only ways that can reach the cell
-    addWay(buf, l, plans.get(l.wayId)!, bounds, far?.has(l.wayId) ?? false, bank)
+    addWay(buf, l, plans.get(l.wayId)!, bounds, far?.has(l.wayId) ?? false, bank, ride)
     if (performance.now() - mark > SLICE_MS) {
       yield
       mark = performance.now()

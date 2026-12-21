@@ -101,6 +101,30 @@ export function smoothWay(way: NetWay): NetWay {
     // The curve turns from its start tangent to the chord and from the chord to its end tangent (an S bend turns both ways: the sum, not the net angle)
     const cx = dx[i]
     const cz = dz[i]
+    // A tangent carried over a long rural segment can bow the road
+    // tens of metres away from the mapped line. Ease each end back to
+    // the chord independently when the Hermite envelope exceeds 3 m.
+    const lateral = Math.max(Math.abs(cx * outZ[i] - cz * outX[i]), Math.abs(cx * inZ[i + 1] - cz * inX[i + 1]))
+    if (L * lateral > 12) {
+      const reach = Math.min(L * .45, 16 / lateral)
+      const easeEnd = (end: boolean) => {
+        const j = end ? i + 1 : i
+        const tx = end ? inX[j] : outX[j], tz = end ? inZ[j] : outZ[j]
+        const sign = end ? -1 : 1
+        const count = Math.max(1, Math.min(MAX_PIECES, Math.ceil(angleBetween(tx, tz, cx, cz) * 2 / CHORD_TURN_RAD)))
+        for (let k = 1; k <= count; k++) {
+          const u = (end ? count + 1 - k : k) / count
+          const h = u * (1 - u) ** 2
+          xs.push(way.x[j] + sign * reach * (u * cx + h * (tx - cx)))
+          zs.push(way.z[j] + sign * reach * (u * cz + h * (tz - cz)))
+          ids.push(0)
+          extra++
+        }
+      }
+      easeEnd(false)
+      easeEnd(true)
+      continue
+    }
     const turn = angleBetween(outX[i], outZ[i], cx, cz) + angleBetween(cx, cz, inX[i + 1], inZ[i + 1])
     const pieces = turn < STRAIGHT_RAD ? 1 : Math.max(1, Math.min(MAX_PIECES, Math.ceil(turn / CHORD_TURN_RAD), Math.floor(L / MIN_PIECE_M)))
     for (let k = 1; k < pieces; k++) {

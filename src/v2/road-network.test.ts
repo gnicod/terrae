@@ -11,6 +11,26 @@ describe('road network', () => {
   const b = way(2, [20, 11, 21], [[200, -200], [200, 0], [200, 200]], 'residential')
   const slope = (x: number) => 100 + x * 0.05
 
+  it('keeps the common bank beneath two close trail edges', () => {
+    const net = new RoadNetwork()
+    const tracks = [0, 2.6].map((z, i) => way(i + 1, [10 + 2 * i, 11 + 2 * i], [[0, z], [200, z]], 'track'))
+    net.ensureProfiles(cellOf(tracks, (_, z) => 300 + z / 2))
+    const edge = net.roadAt(100, 1.4, 3)!
+    expect(edge.wayId).toBe(2)
+    expect(net.trailBedAt(100, 1.4, edge)).toBeCloseTo(300)
+    expect(net.trailBedAt(100, 2.6, net.roadAt(100, 2.6, 3)!)).toBeCloseTo(301.3)
+  })
+
+  it('clears the downhill trail even beneath the centre of an overlapping uphill fork', () => {
+    const net = new RoadNetwork()
+    const tracks = [0, 1.1].map((z, i) => way(i + 1, [10 + 2 * i, 11 + 2 * i], [[0, z], [200, z]], 'track'))
+    net.ensureProfiles(cellOf(tracks, (_, z) => 300 + z / 2))
+    const upper = net.roadAt(100, 1.1, 3)!
+    expect(upper.d).toBeCloseTo(0)
+    expect(upper.y).toBeCloseTo(300.55)
+    expect(net.trailBedAt(100, 1.1, upper)).toBeCloseTo(300)
+  })
+
   it('limits urgent rebuilds to changed road heights within the visible tile', () => {
     const net = new RoadNetwork()
     net.ensureProfiles(cellOf([a], slope))
@@ -288,4 +308,33 @@ describe('side roads meet a bridge deck at its height (JM, Montaigu 3771,217)', 
     net.ensureProfiles(cellOf([main, side], () => 100))
     expect(net.heightAt(2, 0)).toBeCloseTo(net.heightAt(1, 200), 3)
   })
+})
+
+it('preserves the grade through closely spaced residential junctions on a hillside', () => {
+  // A pair of short links flanks two crossings only seven metres apart.
+  const stations = [0, 19, 61, 68, 101]
+  const ways = [way(10, [1, 2, 3, 4, 5], stations.map(x => [x, 0]))]
+  stations.forEach((x, i) => ways.push(way(i + 11, [i + 1, i + 6], [[x, 0], [x, 100]])))
+  const net = new RoadNetwork()
+  net.ensureProfiles(cellOf(ways, x => 220 + .06 * x))
+  const p = net.profileOf(10)!
+  for (let i = 1; i < p.s.length; i++) {
+    expect((p.y[i] - p.y[i - 1]) / (p.s[i] - p.s[i - 1])).toBeCloseTo(.06, 3)
+  }
+})
+
+it('lifts a preview flyover over a crossing with its ramps while keeping parallel streets at grade', () => {
+  for (const crossing of [true, false]) {
+    const net = new RoadNetwork()
+    const deck: NetWay = { ...way(-2, [11, 12], [[100, 0], [200, 0]], 'secondary'), br: 1, layer: 2 }
+    const roads = [
+      way(-1, [10, 11], [[0, 0], [100, 0]], 'secondary'), deck,
+      way(-3, [12, 13], [[200, 0], [300, 0]], 'secondary'),
+      way(-4, [20, 21], crossing ? [[115, -40], [115, 40]] : [[90, 6], [210, 6]]),
+    ]
+    net.ensureProfiles(cellOf(roads, () => 10))
+    expect(net.heightAt(-2, 15)).toBeCloseTo(crossing ? 15.6 : 10, 2)
+    expect(net.heightAt(-1, 100)).toBeCloseTo(net.heightAt(-2, 0), 4)
+    expect(net.heightAt(-3, 0)).toBeCloseTo(net.heightAt(-2, 100), 4)
+  }
 })

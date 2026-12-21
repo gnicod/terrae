@@ -139,6 +139,7 @@ export function* conformRoads(
     np++
   }
   const SIDES = [0, -1, 1, -2, 2] as const
+  const LANE_SIDES = [0, -.45, .45, -1, 1, -2, 2] as const
   // A steep bank can cross the rider lane between edge and centre.
   const DECK_SIDES = [0, -.4, .4, -.75, .75, -1, 1] as const
   let n = 0
@@ -158,8 +159,11 @@ export function* conformRoads(
       if (az > bounds.maxZ + 12 && bz > bounds.maxZ + 12) continue
       const nx = -(bz - az) / len
       const nz = (bx - ax) / len
-      // Twice the probe's count, so every probe point is a conform point
-      const k = 2 * Math.max(1, Math.round(len / (2 * CONFORM_STEP_M)))
+      // Near the rider sample trails at metre intervals and subdivide
+      // the wider roads' regular probe intervals for both lanes.
+      const ridden = nearRoute && nearRoute((ax + bx) / 2, (az + bz) / 2) < 40
+      const k = ridden && l.cls === 'path' ? 2 * Math.max(1, Math.round(len / 2))
+        : (ridden ? 6 : 2) * Math.max(1, Math.round(len / (2 * CONFORM_STEP_M)))
       for (let j = 0; j < k; j++) {
         if (pause(n++, 128)) yield
         const u = j / k
@@ -171,17 +175,23 @@ export function* conformRoads(
         const pz = az + (bz - az) * u
         if (px < bounds.minX || px >= bounds.maxX || pz < bounds.minZ || pz >= bounds.maxZ) continue
         const y = l.y[i] + (l.y[i + 1] - l.y[i]) * u
-        for (const side of deck ? DECK_SIDES : SIDES) {
+        // Check each riding lane as well as the crown. A slanted triangle
+        // between the centre and the shoulder can cross a tyre path.
+        const sides = deck ? DECK_SIDES : nearRoute && nearRoute(px, pz) < 40 ? LANE_SIDES : SIDES
+        for (const side of sides) {
           const shoulder = Math.abs(side) === 2
           const off = shoulder ? Math.sign(side) * (half + CONFORM_SHOULDER_AT_M) : side * half
           const x = px + nx * off
           const z = pz + nz * off
           if (x < bounds.minX || x >= bounds.maxX || z < bounds.minZ || z >= bounds.maxZ) continue
           if (!sampler.locate(x, z, hit)) continue
+          // A branch can bank below its nominal centre height at a
+          // junction. Leave room inside the carriageway for that tilt.
+          const bed = sides === LANE_SIDES && l.cls !== 'path' && Math.abs(side) < 1 ? y - .1 : y
           if (collectOnly) {
             stats.points++
-            collectMiss(x, z, y, shoulder, deck)
-          } else push(x, z, y, shoulder, deck)
+            collectMiss(x, z, bed, shoulder, deck)
+          } else push(x, z, bed, shoulder, deck)
         }
       }
     }

@@ -81,3 +81,12 @@ export function groundHeights(ray: GroundRay, mesh: THREE.Mesh, x: number, z: nu
   }
   return heights.sort((u, v) => v - u)
 }
+
+/** The surface of the rider's deck. Reject overhead bridges and roads
+ * on another switchback even when they share the same horizontal point. */
+export function deckHeight(heights: readonly number[], expected: number): number {
+  // At a junction the topmost overlapping strip is the visible one.
+  // Keep the height window so a flyover cannot lift a rider beneath it.
+  for (const y of heights) if (Math.abs(y - expected) < .55) return y
+  return NaN
+}

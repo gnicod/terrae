@@ -623,7 +623,7 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
   stepLabel.now = 'barriers'
   let barrierMetres = 0
   // J13b: walls and kerbs (road-walls.ts) go into the same mesh; the stone follows the country of the run's start
-  const wallAcc = { p: [] as number[], c: [] as number[] }
+  const wallAcc = { masonry: [] as number[], p: [] as number[], c: [] as number[] }
   const stoneOf = new Map<number, ReturnType<typeof wallStone>>()
   const ownsAt = (track: Track, s: number) => {
     const c = trackAt(track, s)
@@ -688,7 +688,7 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
           })
           const k = pass !== 1 ? { tris: 0, metres: 0 } : kerbs(wallAcc, {
             clearance: rc,
-            track, s0, s1, half, urban: builtUp,
+            track, s0, s1, half, groundY, urban: builtUp,
             skip: (s) => !ownsAt(track, s),
             blocked: (x, y, z) => rc.hitR(x, y - 0.5, y + 0.5, z, 0) !== null,
           })
@@ -765,6 +765,7 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
     }
   }
   for (const g of postGeo.values()) g.dispose()
+  const wallStart = edge.verts
   edge.add(wallAcc.p, wallAcc.c)
   // S5: the street lamps of the night, by rule along the rider's road in a village mass; the world draws them (street-lamp-layer.ts), only at night
   if (!nightOff() && standing) {
@@ -784,6 +785,19 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
   info.edges.tris = Math.round(edge.tris)
   const edgeGeo = edge.geometry()
   if (edgeGeo) {
+    // Reuse the house material's packed frame on the existing merged mesh.
+    // 256 m is a whole number of courses and fits the signed 1/32 m format.
+    const marks = wallAcc.masonry
+    if (marks.length) {
+      const frame = new Int16Array(edge.verts * 4)
+      for (let i = 0; i < marks.length; i += 4) {
+        const j = (wallStart + marks[i]) * 4
+        frame[j] = Math.round(marks[i + 1] * 32)
+        frame[j + 1] = Math.round(marks[i + 2] * 32)
+        frame[j + 2] = marks[i + 3] * 32
+      }
+      edgeGeo.setAttribute('aWin', new THREE.BufferAttribute(frame, 4))
+    }
     const m = new THREE.Mesh(edgeGeo, a.houseMat)
     m.matrixAutoUpdate = false
     m.userData.kind = 'road furniture'

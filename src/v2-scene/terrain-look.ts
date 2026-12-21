@@ -4,6 +4,7 @@
 // own face normal, so hills read cut, and `facetted()` adds a small light/dark hash per face on top. v2 drew smooth Lambert with
 // baked AO only, which is the airbrushed look the founder saw. This puts the same pieces on the v2 materials, extracted by import,
 // not forked: facets, rock strata (soft bands on every tier, full beds on Epic) and the alpenglow.
+import { paintedRelief } from './painted-relief'
 import { rangeAir } from '../shared-scene/range-air'
 import { mountainLight } from '../shared-scene/mountain-light'
 import * as THREE from 'three'
@@ -276,6 +277,12 @@ export function shadeTerrain<M extends THREE.MeshLambertMaterial>(m: M, strata: 
   m.userData.paintLand = true
   if (!engineDebug().mountOff) rangeAir(mountainLight(m))
   withWorldPos(m)
+  // Use the virtual landscapes' smooth land and directional brushwork.
+  // Keep the map's own cover colours, roads and seasonal snow underneath.
+  if (engineDebug().paintedRelief && !groundDetailOff()) {
+    const meadow = withGroundDetail(m, { noise: false, speckle: false, mown: true, slope: true })
+    return withAlpenglow(withBakedAO(wrapRamp(paintedRelief(withWindWaves(meadow)))))
+  }
   const base = strata ? strataGround(m) : withStrataLite(m)
   const mode = groundDetailMode()
   // PF2: Paper Facets unless ?w3dfacets=off (dev): lattice normals, facet tone, rock facets and the mown crease
@@ -292,6 +299,7 @@ export const FAR_FACET_FADE_M: readonly [number, number] = [1800, 5500]
  * here it is the distance fade, so far hills keep their flat light and lose the per-face hash)
  */
 export function facetFar<M extends THREE.MeshLambertMaterial>(m: M): M {
+  if (engineDebug().paintedRelief && !groundDetailOff()) return wrapRamp(paintedRelief(m))
   const prev = m.onBeforeCompile
   const prevKey = m.customProgramCacheKey()
   m.onBeforeCompile = (sh, r) => {

@@ -14,6 +14,7 @@
 import * as THREE from 'three'
 import { lightFor, type Light } from '../shared-scene/gouache'
 import { WATER_FRAG, WATER_VERT, withCoastalLight, bindWater, makeWater, setWaterLight } from '../shared-scene/water-material'
+import { WATER_COLOUR_IDS } from '../shared/water-palette'
 import { engineDebug } from '../engine/debug'
 
 export const WATER2_DEFINE = 'RP_V2WATER'
@@ -38,11 +39,21 @@ export function waterV2Sources(): { vertex: string; fragment: string } {
   v = must(v, 'attribute float wClass;', 'attribute float wClass;\nattribute vec2 wRefl;\nuniform vec3 seaS;\nuniform vec3 seaD;\nuniform float seaAmt;\nvarying vec2 vRefl;')
   v = must(v, '  vWcA = wcA[wc];', '  vWcA = wcA[wc];\n  // S3: the sea takes the biome row\'s colour (seaAmt 0: today\'s water); lakes and rivers keep their classes\n  vWcS = mix(vWcS, seaS, wSea * seaAmt);\n  vWcD = mix(vWcD, seaD, wSea * seaAmt);\n  vWcA = mix(vWcA, 1.0, wSea * seaAmt);\n  vRefl = wRefl;')
 
+  // The virtual districts use the glacial lake row. Share that light-adjusted
+  // palette for uncoloured inland bodies, preserving named local water types.
+  const district = WATER_COLOUR_IDS.indexOf('glacial-turquoise')
+  v = must(v, '  vRefl = wRefl;', `  vRefl = wRefl;
+  if (wSea < 0.5 && length(wFlow.xy) < 0.05 && vWcA == 0.0) {
+    vWcS = wcS[${district}];
+    vWcD = wcD[${district}];
+    vWcA = wcA[${district}];
+  }`)
+
   let f = withCoastalLight(WATER_FRAG)
   f = must(f, 'uniform vec2 flow;\nvarying vec3 vWcS;', 'uniform vec2 flow;\nuniform vec3 reflTones[4];\nuniform vec3 beachLit;\nvarying vec2 vRefl;\nvarying vec3 vWcS;')
   f = must(f, 'void main(){', 'void rpWaterMain(){')
   // S3: the sky it mirrors takes a little less of the sea (a warm pale horizon greyed the golden sea): richer colour, same sun road
-  f = must(f, 'clamp(0.06 + fres * fresAmt * mix(1.0, 0.3, river), 0.0, 0.7)', 'clamp(0.04 + fres * fresAmt * mix(0.55, 0.3, river), 0.0, 0.38)')
+  f = must(f, 'clamp(0.06 + fres * fresAmt * mix(1.0, 0.3, river), 0.0, 0.7)', 'mix(clamp(0.04 + fres * fresAmt * mix(0.55, 0.3, river), 0.0, 0.38), clamp(0.06 + fres * fresAmt, 0.0, 0.7), lake)')
   f = must(f, '  float streak = 0.0;', '  float streak = 0.0;\n  float riffle = 0.0;')
   f = must(f, '    streak = smoothstep(0.7, 0.82, n2) * smoothstep(2.2, 2.6, speed);',
     `    streak = smoothstep(0.7, 0.82, n2) * smoothstep(2.2, 2.6, speed);
@@ -57,6 +68,38 @@ export function waterV2Sources(): { vertex: string; fragment: string } {
     float cutB = mix(0.7, mix(0.5, 1.0, step(0.38, n)), close);
     col = mix(col, tone, vRefl.x * 0.35 * cutB * open);
   }`)
+  // Keep the sea's swell, moving river highlights and winter ice. On
+  // still inland water use continuous normals and short wind strokes.
+  f = must(f, '  vec2 tilt =', `  float lake = (1.0 - vSea) * (1.0 - river);
+  paneK *= 1.0 - lake;
+  ripN *= 1.0 - lake * 0.19;
+  vec2 tilt =`)
+  f = must(f, '  // A lighter band along the bank', `  if (lake > 0.5) {
+    // District lake surfaces use shore = depth * 5. Real DEMs are
+    // often flat on water, so recover the missing depth from distance.
+    float bank = max(0.0, vShore * (0.94 + 0.12 * n1));
+    float bed = max(bank * 0.2, min(vDepth, bank * 0.42));
+    dk = smoothstep(0.0, 5.0, bed);
+    sh = bank;
+    vec3 shoal = mix(shallow, vWcS, vWcA);
+    vec3 basin = mix(deep, vWcD, vWcA);
+    col = mix(shoal, basin, 0.14 + 0.86 * dk);
+  }
+  // A lighter band along the bank`)
+  f = must(f, '  col += vec3(0.06, 0.18, 0.16)', `  caustic *= 1.0 - 0.62 * lake;
+  col += vec3(0.06, 0.18, 0.16)`)
+  f = must(f, '  col += sunColor * glint', `  if (lake > 0.5) {
+    vec2 wind = vec2(dot(vW.xz, flow), dot(vW.xz, vec2(-flow.y, flow.x)));
+    float stroke = vnoise(wind * vec2(0.68, 0.10) - vec2(time * 0.28, 0.0));
+    glint = smoothstep(0.73, 0.92, stroke) * smoothstep(0.45, 0.76, n2) * close * 0.32;
+  }
+  col += sunColor * glint`)
+  f = must(f, '  col = mix(col, foamColor, shoreAmt);', `  if (lake > 0.5) {
+    // A triangle spanning three bank points has no shore gradient.
+    // Avoid filling the whole cove with a sheet of bright foam.
+    shoreAmt *= smoothstep(0.02, 0.26, shoreSlope) * (0.18 + 0.28 * n);
+  }
+  col = mix(col, foamColor, shoreAmt);`)
   f += `
 void main(){
   if (vShore < 0.0) {

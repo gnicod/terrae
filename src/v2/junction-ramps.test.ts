@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RoadNetwork } from './road-network'
-import { roundJunctionRamps } from './junction-ramps'
+import { repairGrades, roundJunctionRamps } from './junction-ramps'
 import { MOUTH_FLAT_M, easeMany, profileWay, type Profile } from './road-profile'
 
 function peak({ s, y }: Profile) {
@@ -10,6 +10,18 @@ function peak({ s, y }: Profile) {
 }
 
 describe('junction vertical curves', () => {
+  it('reserves the junction mouths on a steep preview link and holds both anchors', () => {
+    const x = [0, 2, 4, 8, 12, 16, 18, 20]
+    const profile = profileWay({ x, z: x.map(() => 0) }, d => 700 + d / 10, 'secondary')
+    const raw = { ...profile, y: Float32Array.from(profile.s, s => 700 + s / 10) }
+    const fit = repairGrades(raw, x.map(d => d + 1), id => id === 1 || id === 21)
+    expect(fit.y[0]).toBe(700)
+    expect(fit.y[fit.y.length - 1]).toBe(702)
+    expect(fit.y[fit.nodeAt[2]]).toBeLessThan(700.17)
+    expect(fit.y[fit.nodeAt[5]]).toBeGreaterThan(701.83)
+    expect(peak(fit)).toBeLessThan(.161)
+  })
+
   it.each([0.08, -0.08, 0.14, -0.14])('keeps the rise and trainer slope on an irregular %s grade', grade => {
     const x = [0, 9, 17, 26, 29, 34, 41, 106, 250, 400]
     const p = profileWay({ x, z: x.map(() => 0) }, d => 700 + grade * d, 'secondary')

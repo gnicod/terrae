@@ -105,6 +105,8 @@ export interface EngineDebug {
   readonly denseTerrain: boolean
   /** GP1 ?w3dsoft=on: the terrain's light leans to the smooth vertex normal with distance (terrain-look.ts softShade); off by default everywhere */
   readonly softShade: boolean
+  /** Smooth relief and the host’s virtual landscape brushwork. */
+  readonly paintedRelief?: boolean
   /**
    * GP2 ?w3dcarve=on: an R1 cell profiles every road and lays the same rows across it as R0 (cell-builder.ts), so the road
    * benches and cuts stand from R1's reach and the near detail swapping in does not carve the hill; off by default in the ride

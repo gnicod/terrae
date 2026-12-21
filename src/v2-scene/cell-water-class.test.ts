@@ -80,6 +80,23 @@ describe('water colour classes per cell piece (P9)', () => {
     expect(pan === null || pan.bodies.length === 0).toBe(true)
   })
 
+  it.each([38, 300, 900])('samples a shallow shelf on a flat lake of radius %i m', (r) => {
+    const registry = new WaterRegistry()
+    const lake = run(data({ alt: 230, lakes: [{ id: 'lake', r }] }), registry)!
+    const mesh = drive(waterGeometry(lake, bounds, () => 230))!
+    const shore = mesh.geometry.getAttribute('wShore')
+    expect(Array.from(shore.array).some(d => d > 6 && d < 10)).toBe(true)
+    expect(registry.nearLake(r + 12, 0)).toBe(true)
+    expect(registry.nearLake(r + 150, 0)).toBe(false)
+    mesh.geometry.dispose()
+  })
+
+  it('keeps the normal camera at sea', () => {
+    const registry = new WaterRegistry()
+    run(data({ alt: 0, lakes: [{ id: 'sea', sea: true, r: 300 }] }), registry)
+    expect(registry.nearLake(310, 0)).toBe(false)
+  })
+
   it('a lake split over two cells keeps the class its first cell gave it', () => {
     const registry = new WaterRegistry()
     site = { biome: 'oceanic', rockClass: 'carbonate', dryness: 0.1 }

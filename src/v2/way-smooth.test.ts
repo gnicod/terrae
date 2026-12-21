@@ -19,6 +19,19 @@ function maxTurn(w: NetWay, from = 0, to = w.x.length): number {
 }
 
 describe('smoothWay', () => {
+  it('keeps long rural segments close to their mapped chord', () => {
+    const s = smoothWay(way([[-20, -15], [0, 0], [600, 0], [620, -15]], -123))
+    const start = Array.from(s.osm).indexOf(101)
+    const end = Array.from(s.osm).indexOf(102)
+    expect(s.x[start]).toBe(0)
+    expect(s.x[end]).toBe(600)
+    expect(end - start).toBeGreaterThan(1)
+    for (let i = start + 1; i <= end; i++) {
+      expect(s.x[i]).toBeGreaterThan(s.x[i - 1])
+      expect(Math.abs(s.z[i])).toBeLessThan(2.5)
+    }
+  })
+
   // A 30 m radius bend sampled by four nodes: 30 degrees between the chords
   const bend = way([[0, 0], [30, 0], [58, 8], [80, 28], [92, 55]])
   it('keeps every node where it was, with its id', () => {

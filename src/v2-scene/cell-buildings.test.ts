@@ -8,7 +8,19 @@ import type { RoadLine, WaterProbe } from '../v2/cell-placement'
 import type { Footprint } from '../shared/buildings'
 import type { DistanceField } from '../v2/distance-field'
 import type { CellData } from './cell-data'
-import { buildCellBuildings, createHouseMaterial, nearBuildingsWant, NEAR_BLD_MAX, NEAR_BLD_TRIS, RECT_MAX, windowedTris, WINDOWS_ROUTE_M } from './cell-buildings'
+import { seeded } from '../shared-scene/gouache'
+import { buildCellBuildings, createHouseMaterial, houseSeed, nearBuildingsWant, NEAR_BLD_MAX, NEAR_BLD_TRIS, RECT_MAX, windowedTris, WINDOWS_ROUTE_M } from './cell-buildings'
+
+it('uses the entire wall palette along a short street and tolerates projection roundoff', () => {
+  const tones = new Set<number>()
+  for (let i = 0; i < 36; i++) {
+    const lng = 5.6881 + i * .00018
+    const seed = houseSeed(lng, 47.12984)
+    expect(houseSeed(lng + 1e-10, 47.12984 - 1e-10)).toBe(seed)
+    tones.add(Math.floor(seeded(seed)() * 6))
+  }
+  expect(tones.size).toBe(6)
+})
 
 const proj = localProjection(6.13, 45.9)
 const cell = cellOf(0, 0, proj)
@@ -149,7 +161,7 @@ describe('buildCellBuildings', () => {
     expect(info.dropped.budget).toBeGreaterThan(0)
   })
 
-  it('under a dense-cell budget the houses nearest the route are kept first and the far ones are dropped', () => {
+  it.each([3000, 4000])('keeps the nearest houses first under a dense-cell budget of %i triangles', maxTris => {
     const many = Array.from({ length: 200 }, (_v, i) => foot(cx0 - 400 + (i % 10) * 30, cz0 + 20 + Math.floor(i / 10) * 30, 12, 9, 4))
     const xz = [bounds.minX, bounds.minZ, bounds.maxX, bounds.minZ, bounds.maxX, bounds.maxZ, bounds.minX, bounds.maxZ]
     const sampler = new TerrainSampler(xz, () => 400, [0, 1, 2, 0, 2, 3], bounds, () => 400)
@@ -159,19 +171,25 @@ describe('buildCellBuildings', () => {
     const field = { at: (_x: number, z: number) => Math.abs(z - cz0) - 3.3 } as unknown as DistanceField
     const routeX = cx0 - 400
     const routeDist = (x: number) => Math.abs(x - routeX)
-    const tight = runSync(buildCellBuildings({ data, cell, ctx: { proj, bounds }, lines: [ROAD], field, sampler, water: null, material: createHouseMaterial(), maxTris: 4000, routeDist }))
-    expect(tight.info.tris).toBeLessThanOrEqual(4000 + 1500)
+    const tight = runSync(buildCellBuildings({ data, cell, ctx: { proj, bounds }, lines: [ROAD], field, sampler, water: null, material: createHouseMaterial(), maxTris, routeDist }))
+    expect(tight.info.tris).toBeLessThanOrEqual(maxTris + 1500)
     expect(tight.info.dropped.budget).toBeGreaterThan(0)
     const pos = tight.mesh!.geometry.getAttribute('position') as THREE.BufferAttribute
-    let minX = Infinity
-    let maxX = -Infinity
+    // Roof shapes have different costs. The last occupied column can
+    // be partial, but no nearer column should have an empty plot.
+    const plots = new Set<number>()
     for (let i = 0; i < pos.count; i++) {
-      minX = Math.min(minX, pos.getX(i))
-      maxX = Math.max(maxX, pos.getX(i))
+      const col = Math.round((pos.getX(i) - routeX) / 30)
+      const row = Math.round((pos.getZ(i) - cz0 - 20) / 30)
+      plots.add(col * 20 + row)
     }
-    // The west column (on the route) is there, the east columns (270 m away) are not
-    expect(minX).toBeLessThan(routeX + 10)
-    expect(maxX).toBeLessThan(cx0 - 400 + 9 * 30 - 20)
+    expect(plots.size).toBe(tight.info.houses)
+    expect(plots.size).toBeGreaterThanOrEqual(20)
+    expect(plots.size + tight.info.dropped.budget).toBe(many.length)
+    if (maxTris === 3000) expect(Math.max(...plots)).toBeLessThan(9 * 20)
+    const full = Math.floor(plots.size / 20) * 20
+    for (let i = 0; i < full; i++) expect(plots.has(i)).toBe(true)
+    expect(Math.max(...plots)).toBeLessThan(Math.ceil(plots.size / 20) * 20)
   })
 
   it('the RECT_MAX cut in a dense town keeps the houses the rider passes (J13 chore c)', () => {

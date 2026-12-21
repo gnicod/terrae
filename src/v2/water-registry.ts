@@ -197,6 +197,17 @@ export class WaterRegistry {
     return this.entry(p).box
   }
 
+  /** A short scenic camera probe on loaded water, excluding the sea and river ribbons. */
+  nearLake(x: number, z: number): boolean {
+    for (const radius of [18, 50, 100]) {
+      for (let i = 0; i < 16; i++) {
+        const a = i * Math.PI / 8
+        if (this.lakeLevelAt(x + radius * Math.cos(a), z + radius * Math.sin(a)) !== null) return true
+      }
+    }
+    return false
+  }
+
   /** The level of a known still body at (x, z), null outside every one (the sea is 0 and is not listed) */
   lakeLevelAt(x: number, z: number): number | null {
     for (const l of this.lakes) {

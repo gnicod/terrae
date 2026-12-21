@@ -32,6 +32,8 @@ const TUBE_RIDER_M = 6
 const BRIDGE_RIDER_M = 8
 /** Tube section spacing, metres, and the coarsest the cap may force */
 export const TUBE_STEP_M = 4
+export const TUBE_VERGE_M = 1.4
+const FLOOR_Y = -.05
 const TUBE_STEP_MAX_M = 24
 const TUBE_SECTION_TRIS = 16
 /** Lamps every 22 m, centre dashes every 8 m */
@@ -87,6 +89,17 @@ const tubeEst = (len: number, step: number): number => Math.round((len / step + 
 
 const midOf = (t: Track): { x: number; z: number } => trackAt(t, t.total / 2)
 
+// A hillside can span several cells. All of them need the same openings,
+// even though only the cell at the midpoint builds the shell.
+export function riderTubes(line: RoadLine, routeDist: (x: number, z: number, maxR: number) => number): Track[] {
+  if (line.profile.dive) return []
+  return runsOf(line, k => k === 'tunnel').filter(t => t.total >= TUBE_MIN_M &&
+    [.25, .5, .75].some(f => {
+      const p = trackAt(t, t.total * f)
+      return routeDist(p.x, p.z, TUBE_RIDER_M + 4) <= TUBE_RIDER_M
+    }))
+}
+
 /**
  * The structures this cell owns: the rider's tunnel tubes, then the bridges (the rider's first, then the network's by distance from the
  * route), kept to the cap. A tube that would not fit takes a coarser section spacing. Without `routeDist` there is no rider's road: every
@@ -117,17 +130,10 @@ export function* planStructures(lines: ReadonlyArray<RoadLine>, bounds: { minX: 
         bridges.push({ kind: 'bridge', track: t, cls: line.cls, half, rider: d <= BRIDGE_RIDER_M, est: bridgeEst(t.total), step: 4, d })
       }
     }
-    if (hasTunnel && routeDist && !line.profile.dive) {
-      for (const t of runsOf(line, (k) => k === 'tunnel')) {
-        if (t.total < TUBE_MIN_M) continue
+    if (hasTunnel && routeDist) {
+      for (const t of riderTubes(line, routeDist)) {
         const m = midOf(t)
-        if (!owns(m.x, m.z)) continue
-        let near = false
-        for (const f of [0.25, 0.5, 0.75]) {
-          const p = trackAt(t, t.total * f)
-          if (routeDist(p.x, p.z, TUBE_RIDER_M + 4) <= TUBE_RIDER_M) near = true
-        }
-        if (near) tubes.push({ kind: 'tube', track: t, cls: line.cls, half, rider: true, est: tubeEst(t.total, TUBE_STEP_M), step: TUBE_STEP_M, d: 0 })
+        if (owns(m.x, m.z)) tubes.push({ kind: 'tube', track: t, cls: line.cls, half, rider: true, est: tubeEst(t.total, TUBE_STEP_M), step: TUBE_STEP_M, d: 0 })
       }
     }
     if (performance.now() - mark > 4) {
@@ -167,25 +173,29 @@ function at(t: Track, s: number, o: number, dy: number): V {
   return [p.x - tz * o, p.y + dy, p.z + tx * o]
 }
 
+export function tubeRoofAt(t: Track, s: number, groundY: (x: number, z: number) => number): number {
+  const p = trackAt(t, s)
+  const g = groundY(p.x, p.z)
+  return roofHeight(Number.isFinite(g) ? g - p.y : 8, Math.min(s, t.total - s))
+}
+
 /** The tube over a tunnel run: walls and crown at every `step` metres (the crown under the drawn ground), a floor, centre dashes and lamps */
 export function addTube(T: Tris, t: Track, half: number, step: number, groundY: (x: number, z: number) => number): void {
-  const w = half + 1.4
+  const w = half + TUBE_VERGE_M
   const ss: number[] = []
   for (let s = 0; s < t.total; s += step) ss.push(s)
   ss.push(t.total)
   const sections: V[][] = []
   for (const s of ss) {
-    const p = trackAt(t, s)
-    const g = groundY(p.x, p.z)
-    const cover = Number.isFinite(g) ? g - p.y : 8
-    const roof = roofHeight(cover, Math.min(s, t.total - s))
-    sections.push(tubeSection(w, roof).map(([o, dy]) => at(t, s, o, dy)))
+    const roof = tubeRoofAt(t, s, groundY)
+    sections.push(tubeSection(w, roof).map(([o, dy]) => at(t, s, o, dy === 0 ? FLOOR_Y : dy)))
   }
   for (let k = 1; k < ss.length; k++) {
     const A = sections[k - 1]
     const B = sections[k]
     for (let j = 1; j < A.length; j++) T.quad(A[j - 1], B[j - 1], B[j], A[j], j === 1 || j === A.length - 1 ? WALL : CROWN)
-    T.quad(at(t, ss[k - 1], w, -0.05), at(t, ss[k], w, -0.05), at(t, ss[k], -w, -0.05), at(t, ss[k - 1], -w, -0.05), FLOOR)
+    // Share vertices at the foot of the wall so the foundation is watertight.
+    T.quad(A[A.length - 1], B[B.length - 1], B[0], A[0], FLOOR)
   }
   for (let s = DASH_EVERY_M / 2; s + 2.4 < t.total; s += DASH_EVERY_M) T.quad(at(t, s, -0.12, 0.02), at(t, s + 2.4, -0.12, 0.02), at(t, s + 2.4, 0.12, 0.02), at(t, s, 0.12, 0.02), DASH)
   for (let s = LAMP_EVERY_M / 2; s + 2.4 < t.total; s += LAMP_EVERY_M) {

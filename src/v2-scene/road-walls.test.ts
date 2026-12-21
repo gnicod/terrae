@@ -60,6 +60,20 @@ describe('retaining walls', () => {
 })
 
 describe('kerbs', () => {
+  it('buries both faces and closes each exposed end on a sloping verge', () => {
+    const acc = { p: [] as number[], c: [] as number[] }
+    const k = kerbs(acc, {
+      track: straight, s0: 0, s1: 5, half: 3, urban: () => true, skip: () => false,
+      blocked: () => false, groundY: (_x, z) => 100 - 0.1 * Math.abs(z),
+    })
+    expect(k.tris).toBe(2 * (6 + 4))
+    const buried = new Set<number>()
+    for (let i = 0; i < acc.p.length; i += 3) {
+      if (acc.p[i + 1] < 99.6) buried.add(acc.p[i + 2])
+    }
+    expect(buried.size).toBe(4)
+  })
+
   it('leaves a gap for a path between two clear stations but spans a grade-separated crossing', () => {
     const path = trackOf([[2, -10], [2, 10]])
     const build = () => {
@@ -135,6 +149,27 @@ describe('verge kit (J13b)', () => {
 
   const flat = () => 100
   const fieldBase = { track: straight, s0: 0, s1: 200, half: 3, groundY: flat, skip: () => false, field: () => true, blocked: () => false, house: () => false, stone: wallStone('ES'), seed: 7, taken: new Set<number>() }
+
+  it('keeps masonry courses aligned to a rising wall through the coordinate wrap', () => {
+    const track = trackOf([[0, 0], [300, 0]])
+    const acc = { p: [] as number[], c: [] as number[], masonry: [] as number[] }
+    const result = fieldEdges(acc, { ...fieldBase, track, s0: 252, s1: 261, groundY: x => 100 + (x - 252) * .1, stoneShare: 1 })
+    expect(result.wallM).toBe(16)
+    // Each of the two runs has two panels and a cap at each end.
+    expect(result.tris).toBe(2 * (2 * 6 + 4))
+    expect(acc.masonry.length).toBe(4 * 3 * 6 * 4)
+    for (let i = 0; i < acc.masonry.length; i += 24) {
+      const along = new Set<number>()
+      for (let j = i; j < i + 24; j += 4) {
+        const [index, u, depth, tag] = acc.masonry.slice(j, j + 4)
+        along.add(u)
+        expect(u % 256).toBe(acc.p[index * 3] % 256)
+        if (tag === -4) expect(depth).toBe(0)
+        else expect(depth === 0 || depth > .9).toBe(true)
+      }
+      expect(Math.max(...along) - Math.min(...along)).toBe(4)
+    }
+  })
 
   it('walls or fences a field edge by the stone share, leaving the stations a slope wall took', () => {
     const acc = { p: [] as number[], c: [] as number[] }

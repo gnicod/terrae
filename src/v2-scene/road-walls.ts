@@ -35,6 +35,8 @@ export const KERB_URBAN_M = 6
 export const KERB_JITTER_M = 0.015
 
 export interface EdgeAcc {
+  /** Sparse wall vertices: index, distance along the wall, depth below cap, surface tag. */
+  masonry?: number[]
   p: number[]
   c: number[]
 }
@@ -43,14 +45,23 @@ type V = [number, number, number]
 type Rgb = readonly [number, number, number]
 
 /** A quad a b c d (in order round its edge) wound so its normal points along (nx, ny, nz) */
-function quad(acc: EdgeAcc, a: V, b: V, c: V, d: V, nx: number, ny: number, nz: number, col: Rgb): void {
+function quad(acc: EdgeAcc, a: V, b: V, c: V, d: V, nx: number, ny: number, nz: number, col: Rgb, endM?: number): void {
   const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2]
   const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]
   const cx = uy * vz - uz * vy
   const cy = uz * vx - ux * vz
   const cz = ux * vy - uy * vx
   const order = cx * nx + cy * ny + cz * nz >= 0 ? [a, b, c, a, c, d] : [a, c, b, a, d, c]
-  for (const v of order) acc.p.push(v[0], v[1], v[2])
+  for (const v of order) {
+    if (endM !== undefined && acc.masonry) {
+      // a,d start the panel and b,c end it. Carry local metres through
+      // the winding flip so the courses join on both sides of a bend.
+      const along = (endM - STEP) % 256 + (v === a || v === d ? 0 : STEP)
+      const depth = ny ? 0 : v === a ? d[1] - a[1] : v === b ? c[1] - b[1] : 0
+      acc.masonry.push(acc.p.length / 3, along, depth, ny ? -4 : -3)
+    }
+    acc.p.push(v[0], v[1], v[2])
+  }
   for (let k = 0; k < 6; k++) acc.c.push(col[0], col[1], col[2])
 }
 
@@ -61,7 +72,7 @@ export function wallStone(country: string | null): Rgb {
   if (country === 'FR' || country === 'CH') return [0.58, 0.56, 0.52]
   return [0.55, 0.54, 0.52]
 }
-const KERB: Rgb = [0.78, 0.77, 0.74]
+const KERB: Rgb = [0.52, 0.475, 0.4]
 
 /** A stable 0..1 hash of an integer */
 const hash01 = (k: number): number => (((k * 2654435761) >>> 0) % 1000) / 1000
@@ -183,6 +194,7 @@ export function retainingWalls(acc: EdgeAcc, w: WallInput): WallResult {
 }
 
 export interface KerbInput extends PanelClearance {
+  groundY?: (x: number, z: number) => number
   track: Track
   s0: number
   s1: number
@@ -199,7 +211,10 @@ export function kerbs(acc: EdgeAcc, k: KerbInput): { tris: number; metres: numbe
   const before = acc.p.length
   let metres = 0
   for (const side of [1, -1] as const) {
-    let prev: { a: V; b: V; t: V } | null = null
+    type Section = { a: V; b: V; t: V; back: V; tx: number; tz: number }
+    let prev: Section | null = null
+    let open = false
+    const cap = (v: Section, dir: number) => quad(acc, v.a, v.b, v.t, v.back, dir * v.tx, 0, dir * v.tz, KERB)
     for (let s = Math.ceil(k.s0 / STEP) * STEP; s < k.s1; s += STEP) {
       const c = trackAt(k.track, s)
       const [tx, tz] = tangentAt(k.track, s)
@@ -214,24 +229,37 @@ export function kerbs(acc: EdgeAcc, k: KerbInput): { tris: number; metres: numbe
       const bx = ex + ox * KERB_W
       const bz = ez + oz * KERB_W
       if (k.skip(s) || !k.urban(ex + ox * KERB_URBAN_M, ez + oz * KERB_URBAN_M) || k.blocked(px, c.y, pz) || k.blocked(ex, c.y, ez) || k.blocked(bx, c.y, bz)) {
+        if (prev && open) cap(prev, 1)
+        open = false
         prev = null
         continue
       }
       // J13b kerb jitter: the stones are laid by hand, a centimetre or two up or down and not one grey
       const k0 = Math.round(s / STEP) * 2 + (side > 0 ? 1 : 0)
       const j = KERB_JITTER_M * (hash01(k0) - 0.5) * 2
-      const a: V = [ex, c.y - 0.02, ez]
+      // Bury both faces in the verge, even on a cross slope. Leave larger
+      // drops to retaining walls and include the whole skirt in clearance.
+      const base = Math.max(c.y - 1, Math.min(c.y - 0.12, (k.groundY?.(bx, bz) ?? c.y) - 0.06, (k.groundY?.(ex, ez) ?? c.y) - 0.06))
+      const a: V = [ex, base, ez]
+      const back: V = [bx, base, bz]
       const b: V = [ex, c.y + 0.03 + KERB_H + j, ez]
       const t: V = [bx, c.y + 0.03 + KERB_H + j, bz]
       if (prev && !cutsRoad(k.clearance, prev.b, b, prev.t, t,
         Math.min(prev.a[1], a[1]), Math.max(prev.b[1], b[1]))) {
+        if (!open) cap(prev, -1)
+        open = true
         const col = shade(KERB, k0)
         quad(acc, prev.a, a, b, prev.b, -ox, 0, -oz, col)
         quad(acc, prev.b, b, t, prev.t, 0, 1, 0, col)
+        quad(acc, prev.t, t, back, prev.back, ox, 0, oz, col)
         metres += STEP
+      } else if (prev && open) {
+        cap(prev, 1)
+        open = false
       }
-      prev = { a, b, t }
+      prev = { a, b, t, back, tx, tz }
     }
+    if (prev && open) cap(prev, 1)
   }
   return { tris: (acc.p.length - before) / 9, metres }
 }
@@ -375,7 +403,13 @@ export function fieldEdges(acc: EdgeAcc, f: FieldEdgeInput): { tris: number; wal
   let fenceM = 0
   const off = f.half + SHOULDER_W + FIELD_OFF_M
   for (const side of [1, -1] as const) {
-    let prev: { a: V; b: V; ta: V; tb: V; stone: boolean } | null = null
+    type End = { a: V; b: V; ta: V; tb: V; stone: boolean }
+    let prev: End | null = null
+    let open = false
+    const cap = (v: End, sign: number) => {
+      const dx = v.b[0] - v.a[0], dz = v.b[2] - v.a[2]
+      quad(acc, v.a, v.b, v.tb, v.ta, sign * side * dz, 0, -sign * side * dx, f.stone)
+    }
     for (let s = Math.ceil(f.s0 / STEP) * STEP; s < f.s1; s += STEP) {
       const c = trackAt(f.track, s)
       const [tx, tz] = tangentAt(f.track, s)
@@ -391,6 +425,8 @@ export function fieldEdges(acc: EdgeAcc, f: FieldEdgeInput): { tris: number; wal
         f.skip(s) || f.taken.has(stationKey(s, side)) || Math.abs(gy - c.y) > 1.5 ||
         !f.field(x + ox * 3, z + oz * 3) || f.blocked(x, gy - 0.2, top, z) || f.house(x, z)
       ) {
+        if (open && prev) cap(prev, 1)
+        open = false
         prev = null
         continue
       }
@@ -403,10 +439,12 @@ export function fieldEdges(acc: EdgeAcc, f: FieldEdgeInput): { tris: number; wal
       if (prev && prev.stone === stone && !cutsRoad(f.clearance, prev.ta, ta, prev.tb, tb,
         Math.min(prev.a[1], a[1]), Math.max(prev.ta[1], ta[1]))) {
         if (stone) {
+          if (!open) cap(prev, -1)
+          open = true
           const col = shade(f.stone, stationKey(s, side) + 3)
-          quad(acc, prev.a, a, ta, prev.ta, -ox, 0, -oz, col)
-          quad(acc, prev.ta, ta, tb, prev.tb, 0, 1, 0, shade(col, 5))
-          quad(acc, prev.b, b, tb, prev.tb, ox, 0, oz, col)
+          quad(acc, prev.a, a, ta, prev.ta, -ox, 0, -oz, col, s)
+          quad(acc, prev.ta, ta, tb, prev.tb, 0, 1, 0, shade(col, 5), s)
+          quad(acc, prev.b, b, tb, prev.tb, ox, 0, oz, col, s)
           wallM += STEP
         } else {
           // Two rails (both faces) and the post at this station (its face to the road)
@@ -424,9 +462,13 @@ export function fieldEdges(acc: EdgeAcc, f: FieldEdgeInput): { tris: number; wal
           quad(acc, [x - ux, gy - 0.2, z - uz], [x + ux, gy - 0.2, z + uz], [x + ux, gy + FENCE_H, z + uz], [x - ux, gy + FENCE_H, z - uz], -ox, 0, -oz, shade(col, 2))
           fenceM += STEP
         }
+      } else if (open && prev) {
+        cap(prev, 1)
+        open = false
       }
       prev = { a, b, ta, tb, stone }
     }
+    if (open && prev) cap(prev, 1)
   }
   return { tris: (acc.p.length - before) / 9, wallM, fenceM }
 }

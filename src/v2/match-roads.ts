@@ -6,14 +6,14 @@ export interface MatchRequest {
   start: number
   samples: RouteSamples
   pending: Uint8Array
-  previous: Int32Array
+  previous: Float64Array
   roads: MatchWindow
 }
 
 export interface MatchResult {
   start: number
   pending: Uint8Array
-  wayId: Int32Array
+  wayId: Float64Array
   t: Float64Array
   dir: Int8Array
   d: Float32Array

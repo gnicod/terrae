@@ -809,7 +809,16 @@ export function* waterGeometry(cw: CellWater, bounds: Bounds, ground: (x: number
     let sp = 0
     const sps = yield* shorePoints(shore, SHORE_STEP_M, slice)
     for (const p of sps) {
-      if (inCell(p.x, p.z)) pts.push([p.x, p.z])
+      if (inCell(p.x, p.z)) {
+        pts.push([p.x, p.z])
+        // The 48 m grid misses narrow inlets. Give the lake shader a
+        // measured shallow shelf between the bank and the first grid row.
+        if (!b.sea) {
+          const offset = sh.inside(p.x + p.nx * 3, p.z + p.nz * 3) ? 8 : -8
+          const x = p.x + offset * p.nx, z = p.z + offset * p.nz
+          if (inCell(x, z) && sh.inside(x, z) && sh.shoreDist(x, z, 4) >= 4) pts.push([x, z])
+        }
+      }
       if (pause(++sp, 400)) yield* slice()
     }
     // S3: the land across each shore point near the cell (the reflection) and the beach strip nodes of a sea shore

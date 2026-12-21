@@ -7,7 +7,7 @@
 //   api          our backend with its version, no trailing slash: baked cells and far blobs, near roads, extras, ground
 //                grids (landcover, crops, forest type, tint, built-up), hires terrain z15, crossings, weather
 //   terrarium    the Terrarium PNG template ({z}/{x}/{y}) behind the base terrain, the far rings and the horizon
-//   vectorTiles  the TileJSON of the planet vector tiles (OpenMapTiles schema: buildings, landuse, water, R1 roads)
+//   vectorTiles  the TileJSON of the planet vector tiles (V2 also accepts an XYZ template) (OpenMapTiles schema: buildings, landuse, water, R1 roads)
 //   staticBase   where the static world files live (climate grids, rock grid): '' = this page's site root, or an origin
 //                such as 'https://example.org'; no trailing slash (the files' paths start with one: CLIMATE_PATH,
 //                ROCK_PATH)

@@ -93,6 +93,10 @@ export function coverOpenShare(a: { data: CellData; cell: CellId; ctx: BuildCtx;
   return coverShares(a).open
 }
 
+// Only a fraction of residential land is a garden. Bare map coverage
+// allows a few beds by houses, never on a known built or wet pixel.
+const gardenShare = (wc: number) => wc === 30 ? 0.25 : wc === 0 ? 0.12 : 0
+
 const KIT_CODES = { water: GROUND_CODE.water, building: BUILDING_CODE, ice: GROUND_CODE.ice, rock: GROUND_CODE.rock, wood: GROUND_CODE.wood, residential: GROUND_CODE.residential }
 
 /**
@@ -119,7 +123,11 @@ export function coverShares(a: { data: CellData; cell: CellId; ctx: BuildCtx; ru
           const osm = osmCode(x, z)
           const wc = osm === 0 || osm === GROUND_CODE.residential ? wcAt(x, z) : 0
           if (kitGroundOf(osm, wc, KIT_CODES)) kit++
-          if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.wood || osm === GROUND_CODE.residential || osm === GROUND_CODE.ice) continue
+          if (osm === GROUND_CODE.residential) {
+            open += gardenShare(wc)
+            continue
+          }
+          if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.wood || osm === GROUND_CODE.ice) continue
           if (wc === 10 || wc === 50 || wc === 80 || wc === 70) continue
           open++
         }
@@ -171,7 +179,7 @@ export function flowerGeometry(): THREE.BufferGeometry {
   tri([-0.018, 0, 0], [0.018, 0, 0], heart, STEM)
   for (let i = 0; i < 3; i++) {
     const a = i * Math.PI * 2 / 3
-    const petal = (t: number) => [0.108 * Math.cos(t), 0.59, 0.108 * Math.sin(t)]
+    const petal = (t: number) => [0.17 * Math.cos(t), 0.64, 0.17 * Math.sin(t)]
     tri(heart, petal(a - 0.88), petal(a + 0.88), WHITE)
   }
   const g = new THREE.BufferGeometry()
@@ -251,10 +259,11 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
     return true
   }
   const inWater = (x: number, z: number) => !!water && waterBlocked(water, { cx: x, cz: z, w: 1, d: 1, ux: 1, uz: 0 } as never)
-  /** Open ground: v1's verge rule for flowers (not water, buildings, rock, forest, residential); tufts want grass */
+  /** Keep meadows separate from the small beds next to village houses. */
   const groundOk = (x: number, z: number, tuft: boolean): boolean => {
     const osm = osmCode(x, z)
-    if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.wood || osm === GROUND_CODE.residential || osm === GROUND_CODE.ice) return false
+    if (osm === GROUND_CODE.residential) return !tuft && gardenShare(wcAt(x, z)) > 0 && !offHouse(x, z, 9)
+    if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.wood || osm === GROUND_CODE.ice) return false
     const wc = osm === 0 ? wcAt(x, z) : 0
     if (wc === 10 || wc === 50 || wc === 80 || wc === 70) return false
     if (tuft) return osm === GROUND_CODE.grass || (osm === 0 && (wc === 0 || wc === 30 || wc === 40))
@@ -294,22 +303,27 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       yield* slice()
       const s = rnd() * L
       const side = rnd() < 0.5 ? -1 : 1
-      // Clusters close to the road (1-14 m off the edge) where the eye is
-      const off = run.half + 1.2 + Math.pow(rnd(), 1.6) * 13
+      // Concentrate colour just beyond the shoulder while retaining some outer patches.
+      const off = run.half + 1.45 + Math.pow(rnd(), 2.8) * 10
       const p = trackAt(run.track, s)
       const [tx, tz] = tangentAt(run.track, s)
       const cx = p.x - tz * off * side
       const cz = p.z + tx * off * side
       if (!owns(cx, cz) || !groundOk(cx, cz, false) || steep(cx, cz)) continue
+      const garden = osmCode(cx, cz) === GROUND_CODE.residential
+      if (garden && (off < run.half + 2.4 || rnd() > 0.35)) continue
       const k1 = rnd()
       const k2 = rnd()
       const nC = 5 + Math.floor(rnd() * 5)
       for (let q = 0; q < nC && flowers.length < Math.min(fRun, caps.flowers); q++) {
-        const x = cx + (rnd() - 0.5) * 3
-        const z = cz + (rnd() - 0.5) * 3
+        // Narrow tended beds follow the roadside, wild flowers spread freely.
+        const u = (rnd() - 0.5) * 3, v = (rnd() - 0.5) * (garden ? 0.8 : 3)
+        const x = cx + (garden ? tx * u - tz * v : u)
+        const z = cz + (garden ? tz * u + tx * v : v)
+        if (!groundOk(x, z, false)) continue
         const y = clear(x, z, 1.2, 0.3)
         if (y === null) continue
-        const sc = 0.52 + rnd() * 0.52
+        const sc = garden ? 0.62 + rnd() * 0.3 : 0.68 + rnd() * 0.6
         flowers.push({ x, y: y - 0.02, z, yaw: rnd() * 6.28, s: sc, k: rnd() < 0.7 ? k1 : k2, rank: rnd() })
       }
     }
@@ -318,7 +332,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       if (n % 8 === 0) yield* slice()
       const s = rnd() * L
       const side = rnd() < 0.5 ? -1 : 1
-      const off = run.half + 0.9 + Math.pow(rnd(), 2) * 40
+      const off = run.half + 0.9 + Math.pow(rnd(), 3) * 26
       const p = trackAt(run.track, s)
       const [tx, tz] = tangentAt(run.track, s)
       const x = p.x - tz * off * side
@@ -326,7 +340,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       if (!owns(x, z) || !groundOk(x, z, true)) continue
       const y = clear(x, z, 1.0, 0.4)
       if (y === null) continue
-      const sc = 0.8 + rnd() * 0.9
+      const sc = 1 + rnd() * 1.1
       tufts.push({ x, y: y - 0.02, z, yaw: rnd() * 6.28, s: sc, k: rnd(), rank: hash01(x * 12.9898, z * 78.233) })
     }
   }
@@ -479,9 +493,9 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       const lk = look.lookAt(it.x, it.z)
       if (sec.kind === 'flowers') {
         if (legacy) C.set(pickOf(lk.flowers.species, it.k))
-        // Temperate cells (and the world outside France and Spain): the season's species, pulled toward the cream so nothing is confetti
+        // Keep a little cream in the seasonal colours outside the regional palettes.
         else if (heads) C.set(heads[Math.min(heads.length - 1, Math.floor(it.k * heads.length))])
-        else C.set(mixHex(pickOf(lk.flowers.species, it.k), TEMPERATE_ROW.scree, 0.45))
+        else C.set(mixHex(pickOf(lk.flowers.species, it.k), TEMPERATE_ROW.scree, 0.2))
       } else C.set(pickOf(lk.tufts, it.k))
       mesh.setColorAt(i, C)
     }

@@ -67,7 +67,9 @@ export interface RouteActor {
   readonly lean: number
   gradeAt(s: number): number
   step(dt: number, ground: VehicleGround): boolean
-  place(track: Track, dt: number, half: number): void
+  place(track: Track, dt: number, half: number, inTube?: boolean): void
+  /** Optional diagnostics, sampled only by the development review tools. */
+  cameraProbe?(): unknown
   updateCamera(camera: THREE.PerspectiveCamera, track: Track, dt: number, inTube: boolean, surface: number): void
   aimLamp(mount: THREE.Vector3, forward: THREE.Vector3): void
   seek(m: number): void
@@ -87,5 +89,5 @@ export interface RouteActor {
 export interface RoutePlugin {
   createCrowd(scale: number, season: Season, track: Track, start: number): RouteCrowd
   createActor(scene: THREE.Scene, floor: (x: number, z: number) => number, scale: number,
-    drawn: (x: number, z: number) => number, track: Track, start: number): RouteActor
+    drawn: (x: number, z: number) => number, track: Track, start: number, roadY?: (x: number, z: number, expected: number) => number): RouteActor
 }

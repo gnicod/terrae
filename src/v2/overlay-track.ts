@@ -17,7 +17,7 @@ import { ROUTE_ROAD_MIN_M, routeRoadHalf } from './route-road'
 import { roadSurfaceId } from './road-surface'
 import { RouteMatcher, type MatchNetwork, type RouteSamples } from './map-match'
 import { STRIP_HALF_M } from './cell-terrain'
-import { profileAt, type Profile, type ProfileClass } from './road-profile'
+import { profileAt, smoothAlong, type Profile, type ProfileClass } from './road-profile'
 
 /** A route sample this close to its matched way rides the way's centre line; further, the raw polyline */
 export const SNAP_M = 5
@@ -140,9 +140,9 @@ export class OverlayTrack {
       if (stations[b] - stations[a] >= ROUTE_ROAD_MIN_M) return routeRoadHalf(stations, this.drawn, this.onRoad, i)
     }
     const wid = this.matcher.wayId[i]
-    const width = wid >= 0 ? this.net.halfWidthAt?.(wid, this.matcher.t[i]) : undefined
+    const width = wid !== 0 ? this.net.halfWidthAt?.(wid, this.matcher.t[i]) : undefined
     if (width !== undefined) return width
-    const cls = wid >= 0 ? this.net.classOf(wid) : null
+    const cls = wid !== 0 ? this.net.classOf(wid) : null
     return cls ? STRIP_HALF_M[cls] : 3
   }
 
@@ -318,6 +318,16 @@ export class OverlayTrack {
       while (r0 > 0 && isSurfaceRoad(r0 - 1)) r0--
       let r1 = i
       while (r1 + 1 < n && isSurfaceRoad(r1 + 1)) r1++
+      // Synthetic tile profiles are already grade-limited on the
+      // pavement. Smooth their residual junction kinks over distance,
+      // without introducing a height step at either end of a fit.
+      if (m.wayId[r0] < 0 && m.wayId[r1] < 0) {
+        const a = Math.max(r0, i0 - pad), b = Math.min(r1, i1 + pad)
+        const smooth = smoothAlong(tr.s.subarray(a, b + 1), tr.y.subarray(a, b + 1), 2 * KINK_PAD_M)
+        for (let k = Math.max(r0, i0); k <= Math.min(r1, i1); k++) gy[k] = smooth[k - a]
+        i = r1 + 1
+        continue
+      }
       const len = r1 - r0 + 1
       for (let k = Math.max(r0, i0); k <= Math.min(r1, i1); k++) gy[k] = tr.y[k]
       if (len >= 4) {

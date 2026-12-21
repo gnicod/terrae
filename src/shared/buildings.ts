@@ -226,13 +226,16 @@ export type Rgb = [number, number, number]
 
 /** P17: one vertex of a facade's window frame: [u metres along the face, v metres over the ground floor, bay pitch (< 0: a glass pane), floor height * 16 + 256 * (door bay + 1)] */
 export type WinVert = readonly [number, number, number, number]
-/** A glass pane the geometry twin draws: the shader reads it as glass (glow) wherever the colour is */
-const GLASS_WIN_V: WinVert = [0, 0, -1, 0]
 const NO_WIN: WinVert = [0, 0, 0, 0]
-const GLASS_QUAD = [GLASS_WIN_V, GLASS_WIN_V, GLASS_WIN_V, GLASS_WIN_V] as const
-/** The attic pane in a gable end (above the eave line): glass too, but the plain box has no pane there, so it fades in from the wall */
-const ATTIC_WIN_V: WinVert = [0, 0, -2, 0]
-const ATTIC_QUAD = [ATTIC_WIN_V, ATTIC_WIN_V, ATTIC_WIN_V, ATTIC_WIN_V] as const
+// Negative pitch tags preserve the glow and fade conventions. The first
+// two frame components give the painter a local 0..1 square on each face.
+const joineryQuad = (tag: number): readonly [WinVert, WinVert, WinVert, WinVert] =>
+  [[0, 0, tag, 0], [1, 0, tag, 0], [1, 1, tag, 0], [0, 1, tag, 0]]
+const GLASS_QUAD = joineryQuad(-1)
+const ATTIC_QUAD = joineryQuad(-2) // no matching pane on the distant twin
+// -3 and -4 belong to the roadside wall and coping.
+const DOOR_QUAD = joineryQuad(-5)
+const SHUTTER_QUAD = joineryQuad(-6)
 /** The code of a window frame's fourth component: floor height and the ground-floor door's bay (-1: none) */
 export const winCode = (fl: number, door: number): number => Math.round(fl * 16) + 256 * (door + 1)
 
@@ -329,6 +332,8 @@ export function resolveStyle(s: HouseStyle): ResolvedStyle {
 export interface ResolvedStyle {
   id: string
   walls: Rgb[]
+  /** Optional cladding on the triangular end below the ridge. */
+  gable?: Rgb
   timberKind: 'none' | 'upper-floors' | 'half-timber'
   timber: Rgb[]
   timberShare: number
@@ -863,7 +868,7 @@ export function addHouse(G: TriBuilder, style: ResolvedStyle, input: HouseInput)
       }
       G.quad(P(X0, eY - 0.18, Z1), P(X0, rY - 0.18, 0), P(X1, rY - 0.18, 0), P(X1, eY - 0.18, Z1), style.soffit)
       G.quad(P(X1, eY - 0.18, Z0), P(X1, rY - 0.18, 0), P(X0, rY - 0.18, 0), P(X0, eY - 0.18, Z0), style.soffit)
-      const gableC = chalet && !resort ? timber : wall
+      const gableC = style.gable ?? (chalet && !resort ? timber : wall)
       G.tri(P(-hw, wallTop, hd), P(-hw, wallTop, -hd), P(-hw, rY, 0), gableC)
       G.tri(P(hw, wallTop, -hd), P(hw, wallTop, hd), P(hw, rY, 0), gableC)
       if (out) out.ridge = [P(X0, rY, 0) as [number, number, number], P(X1, rY, 0) as [number, number, number]]
@@ -995,8 +1000,8 @@ export function addHouse(G: TriBuilder, style: ResolvedStyle, input: HouseInput)
       }
       G.quad(P(u - ww * s, y0, zz), P(u + ww * s, y0, zz), P(u + ww * s, y0 + wh, zz), P(u - ww * s, y0 + wh, zz), style.glass, G.w ? tag : undefined)
       if (shutter && !resort && !rl?.shutters) {
-        G.quad(P(u - (ww + 0.48) * s, y0, zz), P(u - (ww + 0.04) * s, y0, zz), P(u - (ww + 0.04) * s, y0 + wh, zz), P(u - (ww + 0.48) * s, y0 + wh, zz), shutter)
-        G.quad(P(u + (ww + 0.04) * s, y0, zz), P(u + (ww + 0.48) * s, y0, zz), P(u + (ww + 0.48) * s, y0 + wh, zz), P(u + (ww + 0.04) * s, y0 + wh, zz), shutter)
+        G.quad(P(u - (ww + 0.48) * s, y0, zz), P(u - (ww + 0.04) * s, y0, zz), P(u - (ww + 0.04) * s, y0 + wh, zz), P(u - (ww + 0.48) * s, y0 + wh, zz), shutter, G.w ? SHUTTER_QUAD : undefined)
+        G.quad(P(u + (ww + 0.04) * s, y0, zz), P(u + (ww + 0.48) * s, y0, zz), P(u + (ww + 0.48) * s, y0 + wh, zz), P(u + (ww + 0.04) * s, y0 + wh, zz), shutter, G.w ? SHUTTER_QUAD : undefined)
       }
     } else {
       const xx = face === 'r' ? hw + e * 1.6 : -hw - e * 1.6
@@ -1012,7 +1017,7 @@ export function addHouse(G: TriBuilder, style: ResolvedStyle, input: HouseInput)
         for (const side of [-1, 1]) {
           const a = u + (side * .77 + .21) * s
           const b = u + (side * .77 - .21) * s
-          G.quad(P(xx, y0, a), P(xx, y0, b), P(xx, y0 + wh, b), P(xx, y0 + wh, a), paint)
+          G.quad(P(xx, y0, a), P(xx, y0, b), P(xx, y0 + wh, b), P(xx, y0 + wh, a), paint, G.w ? SHUTTER_QUAD : undefined)
         }
       }
       G.quad(P(xx, y0, u + ww * s), P(xx, y0, u - ww * s), P(xx, y0 + wh, u - ww * s), P(xx, y0 + wh, u + ww * s), style.glass, G.w ? tag : undefined)
@@ -1023,7 +1028,7 @@ export function addHouse(G: TriBuilder, style: ResolvedStyle, input: HouseInput)
     for (let k = 0; k < ncL; k++) {
       const u = -hw + (w / ncL) * (k + 0.5)
       if (f === 0 && k === doorBay) {
-        G.quad(P(u - 0.55, H0, hd + 0.08), P(u + 0.55, H0, hd + 0.08), P(u + 0.55, H0 + 2.15, hd + 0.08), P(u - 0.55, H0 + 2.15, hd + 0.08), style.door)
+        G.quad(P(u - 0.55, H0, hd + 0.08), P(u + 0.55, H0, hd + 0.08), P(u + 0.55, H0 + 2.15, hd + 0.08), P(u - 0.55, H0 + 2.15, hd + 0.08), style.door, G.w ? DOOR_QUAD : undefined)
       } else if (!painted(k, f, prL)) win('f', u, y0)
       if (!painted(k, f, prL)) win('b', u, y0)
     }

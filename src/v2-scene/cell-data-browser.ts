@@ -49,6 +49,8 @@ export function browserFetchers(proj: LocalProjection, endpoints: DataEndpoints)
   }
   let template: Promise<string | null> | null = null
   const vectorTemplate = (signal: AbortSignal) => {
+    // A host serving its own fixed XYZ template needs no TileJSON round trip.
+    if (endpoints.vectorTiles.includes('{z}/{x}/{y}')) return Promise.resolve(endpoints.vectorTiles)
     template ??= (async () => {
       try {
         const res = await fetch(endpoints.vectorTiles, { signal, mode: 'cors', credentials: 'omit' })
@@ -56,12 +58,15 @@ export function browserFetchers(proj: LocalProjection, endpoints: DataEndpoints)
         const json = (await res.json()) as { tiles?: unknown }
         const t = Array.isArray(json.tiles) ? json.tiles[0] : null
         return typeof t === 'string' ? t : null
-      } catch (e) {
-        if ((e as Error).name === 'AbortError') template = null
+      } catch {
         return null
       }
     })()
-    return template
+    const current = template
+    return current.then(value => {
+      if (!value && template === current) template = null
+      return value
+    })
   }
   const roads = roadsFetcher(endpoints.api)
   const dem = browserTileFetcher(endpoints.terrarium)
@@ -72,14 +77,25 @@ export function browserFetchers(proj: LocalProjection, endpoints: DataEndpoints)
       hires,
       roads: (x, y, signal) => roads(x, y, signal),
       mvt: async (t, signal) => {
-        const tpl = await vectorTemplate(signal)
-        if (!tpl) return null
-        const url = tpl.replace('{z}', String(t.z)).replace('{x}', String(t.x)).replace('{y}', String(t.y))
-        const res = await fetch(url, { signal, mode: 'cors', credentials: 'omit' })
-        if (!res.ok) return null
-        const buf = await res.arrayBuffer()
-        if (buf.byteLength === 0) return null
-        return decode(buf, t)
+        // A missing water mask also puts trees in lakes. Retry a transient
+        // failure before the store records an empty tile for the session.
+        for (let attempt = 0; attempt < 2 && !signal.aborted; attempt++) {
+          const tpl = await vectorTemplate(signal)
+          if (!tpl) continue
+          const url = tpl.replace('{z}', String(t.z)).replace('{x}', String(t.x)).replace('{y}', String(t.y))
+          try {
+            const res = await fetch(url, { signal, mode: 'cors', credentials: 'omit', cache: attempt ? 'reload' : 'default' })
+            if (!res.ok) {
+              if (res.status < 500) return null
+              continue
+            }
+            const buf = await res.arrayBuffer()
+            if (buf.byteLength) return await decode(buf, t)
+          } catch (error) {
+            if (signal.aborted || attempt) throw error
+          }
+        }
+        return null
       },
     },
     dispose: () => {

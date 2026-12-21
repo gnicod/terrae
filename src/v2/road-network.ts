@@ -19,7 +19,7 @@ import { runSync, type Steps } from '../shared/steps'
 import { buildProfile, CLASS_WEIGHT, MOUTH_BLEND_M, MOUTH_MIN_FLAT_M, profileAt, profileClass, sampleWay, SMOOTH_M, type Profile, type ProfileClass, type ProfileKind, type WaySamples } from './road-profile'
 import { NodeHeights, SAG_REACH_M, sagDeck, type IncidentWay, type Shoulder } from './node-heights'
 import { smoothWay } from './way-smooth'
-import { refineSharedCuts, roundJunctionRamps } from './junction-ramps'
+import { approachRun, previewCap, refineSharedCuts, repairGrades, roundJunctionRamps } from './junction-ramps'
 import { fitSolved } from './solved-fit'
 import { TUBE_MIN_M } from './tube'
 import { bestOfThree, p95Of } from './best-of-three'
@@ -186,17 +186,11 @@ export const DECK_MATCH_MIN_M = 0.005
 export const KNOT_M = 2 * MOUTH_MIN_FLAT_M + MOUTH_BLEND_M
 /** A knot reaches no farther than this from the node it is solved from */
 export const KNOT_SPAN_M = 60
-/**
- * J13d: a piece that rises more than this between its two junctions, at a grade a road can have (KNOT_EDGE_MAX_GRADE), does not join
- * them into a knot. A knot is one level: at Nice km 1.7 a chain of short slips and links (raw 13.3 down to 8.7 m) levelled four nodes
- * of the Promenade at 13.38 m, a 6 m hump on a flat sea front, and at Annecy km 6 a residential piece falling 4 m in 36 m levelled
- * the secondary 10 m up. Measured on the piece's own (base) profile, so the rule is the same from either end. A steeper piece (a
- * stair of a footway, 2.5 m in 6 m beside a Paris primary) stays in its knot, level, as before: cut, its mouths step
- */
-export const KNOT_EDGE_RISE_M = 2.5
+// Keep short, flat connectors level. Once a street has room for a
+// junction mouth, absorbing its climb into a chain of level crossings
+// can put several metres of rise into the next few metres of road.
+export const KNOT_EDGE_RISE_M = 0.6
 export const KNOT_EDGE_MAX_GRADE = 0.2
-/** The same for a residential piece, which has more real steps in it (Tibidabo: a hill street at 8% with a 3 m rise ties the primary it meets) */
-export const KNOT_EDGE_RISE_RESIDENTIAL_M = 3.5
 /** How far the field gathers lines beyond its bounds. A cell reads the roads within 48 m and rejects by its field past 56 m, so the
  *  field must know every road that close (J13b seams: at 40 m a cell rejected a road 44 m past its border that its neighbour
  *  saw, and the border vertex the two share took two heights, 10 m apart at Alpe) */
@@ -593,8 +587,10 @@ export class RoadNetwork {
     const curves = solved ? roundJunctionRamps(cuts?.profile ?? p, e.way.osm, pinned) : undefined
     e.cuts = curves ? cuts : undefined
     e.unrounded = curves ? p : undefined
+
     e.ridden = curves?.ridden
     p = curves?.surface ?? p
+    if (e.way.id < 0) p = repairGrades(p, e.way.osm, pinned)
     e.pre = p
     const grid = e.cuts ?? e.samples
     e.filt = this.filter ? this.filter(grid.x, grid.z, p) : p
@@ -787,6 +783,7 @@ export class RoadNetwork {
     // Junctions inside this cell: every incident way of such a node is in the slice, so the mean is whole
     const b = cell.bounds
     const touched = new Set<Entry>(changed)
+    const fresh: number[][] = []
     for (const w of cell.graph.ways) {
       const e = this.entries.get(w.id)
       if (!e) continue
@@ -807,11 +804,13 @@ export class RoadNetwork {
           // A knot solves whole, once every incident way of every member is reliable there (or one member is solved already)
           const anySolved = knot.some((k) => this.nodes.has(k))
           if (anySolved ? !refs.every((r) => this.reliable(r.entry, r.i)) : !knot.every((k) => (this.nodeWays.get(k) ?? []).every((r) => this.reliable(r.entry, r.i)))) continue
+          if (!anySolved && w.id < 0) fresh.push(knot)
           this.nodes.solveKnot(knot.map((k) => ({ nodeId: k, incident: this.incident(k) })))
           for (const k of knot) for (const r of this.nodeWays.get(k) ?? []) touched.add(r.entry)
           continue
         }
         if (!refs.every((r) => this.reliable(r.entry, r.i))) continue
+        if (w.id < 0) fresh.push([id])
         this.nodes.solve(id, this.deckAt(id, this.incident(id)))
         for (const r of refs) touched.add(r.entry)
       }
@@ -819,6 +818,25 @@ export class RoadNetwork {
         yield
         mark = performance.now()
       }
+    }
+    if (fresh.length) {
+      const links: { from: number; to: number; rise: number }[] = []
+      const floors = new Map<number, number>()
+      for (const e of touched) {
+        const { way, cls, cum } = e
+        if (way.id >= 0) continue
+        if (way.br) this.bridgeSupports(e, floors)
+        let last = -1
+        for (let i = 0; i < way.osm.length; i++) {
+          if (!way.osm[i] || !this.nodes.has(way.osm[i])) continue
+          if (last >= 0) links.push({
+            from: way.osm[last], to: way.osm[i],
+            rise: 2 * approachRun((cum[i] - cum[last]) / 2) * (way.tu ? .1 : previewCap(cls)),
+          })
+          last = i
+        }
+      }
+      this.nodes.limitRises(fresh, links, floors)
     }
     // Ease every touched way (a rebuilt base too) to the heights solved so far
     for (const e of touched) {
@@ -829,6 +847,50 @@ export class RoadNetwork {
       if (performance.now() - mark > SLICE_MS) {
         yield
         mark = performance.now()
+      }
+    }
+  }
+
+  // Vector tiles supply the layer of a flyover but no elevation. Lift
+  // its supports before the grade solve so the approaches come with it.
+  // Only actual interior crossings count, never a parallel side street.
+  private bridgeSupports(e: Entry, floors: Map<number, number>): void {
+    const { way: w, cum } = e
+    const end = w.x.length - 1
+    const length = cum[end]
+    if (!w.br || (w.layer ?? 0) <= 0 || !e.base || length < 12) return
+    const startY = this.nodes.get(w.osm[0]) ?? e.base.y[0]
+    const endY = this.nodes.get(w.osm[end]) ?? e.base.y[e.base.y.length - 1]
+    for (let i = 0; i < end; i++) {
+      const x = w.x[i], z = w.z[i], dx = w.x[i + 1] - x, dz = w.z[i + 1] - z
+      const x1 = Math.floor(Math.max(x, x + dx) / BUCKET_M)
+      const z1 = Math.floor(Math.max(z, z + dz) / BUCKET_M)
+      for (let bx = Math.floor(Math.min(x, x + dx) / BUCKET_M); bx <= x1; bx++) {
+        for (let bz = Math.floor(Math.min(z, z + dz) / BUCKET_M); bz <= z1; bz++) {
+          for (const { entry: other, seg } of this.buckets.get(bucketKey(bx, bz)) ?? []) {
+            const v = other.way
+            if (v.br || v.tu || (v.layer ?? 0) !== 0 || !other.base) continue
+            const ax = v.x[seg] - x, az = v.z[seg] - z
+            const ux = v.x[seg + 1] - v.x[seg], uz = v.z[seg + 1] - v.z[seg]
+            const det = dx * uz - dz * ux
+            if (Math.abs(det) < 1e-6) continue
+            const a = (ax * uz - az * ux) / det, b = (ax * dz - az * dx) / det
+            if (a < 0 || a > 1 || b < 0 || b > 1) continue
+            const s = cum[i] + a * (cum[i + 1] - cum[i])
+            if (s < 5 || s > length - 5) continue
+            const ground = this.nodes.easeWay(other.base, v.osm, v.roundabout === true)
+            const road = profileAt(ground, other.cum[seg] + b * (other.cum[seg + 1] - other.cum[seg]))
+            // 1.2 m slab plus room for traffic. Bound the correction on
+            // noisy DEMs and weight it towards the nearer abutment.
+            const u = s / length
+            const rise = Math.min(6, road + 5.6 - (startY * (1 - u) + endY * u))
+            if (!(rise > 0)) continue
+            const shift = rise / ((1 - u) ** 2 + u ** 2)
+            for (const [id, y] of [[w.osm[0], startY + shift * (1 - u)], [w.osm[end], endY + shift * u]]) {
+              floors.set(id, Math.max(floors.get(id) ?? -Infinity, y))
+            }
+          }
+        }
       }
     }
   }
@@ -921,12 +983,12 @@ export class RoadNetwork {
           if (j < 0 || j > last) continue
           // The piece must hold an end of the way: r.i or j is the first or last node
           if (!(r.i === 0 || r.i === last || j === 0 || j === last)) continue
-          if (Math.abs(r.entry.cum[j] - r.entry.cum[r.i]) >= KNOT_M) continue
-          // A way not profiled yet has no base and joins (J13d: the others are measured on their own base profile)
+          const length = Math.abs(r.entry.cum[j] - r.entry.cum[r.i])
+          if (length >= KNOT_M) continue
           const b = r.entry.base
-          if (b && CLASS_WEIGHT[r.entry.cls] >= CLASS_WEIGHT.residential) {
+          if (b && length >= MOUTH_MIN_FLAT_M && CLASS_WEIGHT[r.entry.cls] >= CLASS_WEIGHT.residential) {
             const rise = Math.abs(b.y[r.entry.samples.nodeAt[j]] - b.y[r.entry.samples.nodeAt[r.i]])
-            if (rise > (CLASS_WEIGHT[r.entry.cls] >= CLASS_WEIGHT.tertiary ? KNOT_EDGE_RISE_M : KNOT_EDGE_RISE_RESIDENTIAL_M) && rise <= KNOT_EDGE_MAX_GRADE * Math.abs(r.entry.cum[j] - r.entry.cum[r.i])) continue
+            if (rise > KNOT_EDGE_RISE_M && rise <= KNOT_EDGE_MAX_GRADE * length) continue
           }
           const v = w.osm[j]
           if (seen.has(v)) continue
@@ -1060,7 +1122,7 @@ export class RoadNetwork {
 
   /** Only send the buckets touched by pending samples. Never clone the
    * session graph, DEM, height profiles or junction solver. */
-  matchWindow(x: Float64Array, z: Float64Array, pending: Uint8Array, radius: number, previous: Int32Array): MatchWindow {
+  matchWindow(x: Float64Array, z: Float64Array, pending: Uint8Array, radius: number, previous: Float64Array): MatchWindow {
     const buckets: MatchWindow['buckets'] = new Map()
     const ways: MatchWindow['ways'] = new Map()
     const seen = new Set<number>()
@@ -1142,6 +1204,23 @@ export class RoadNetwork {
     }
     const i = n.t - p.s[lo] <= p.s[hi] - n.t ? lo : hi
     return { wayId: n.wayId, y: profileAt(p, n.t), kind: p.kind[i], cls: e.cls, d: n.d, t: n.t, dive: p.dive }
+  }
+
+  /** A terrain triangle spanning the verge between two close trails
+   * must clear the downhill trail too. At a shallow fork the upper
+   * centre can still be inside the lower lane. Ignore other levels. */
+  trailBedAt(x: number, z: number, hit: RoadHit): number {
+    const half = STRIP_HALF_M.path
+    if (hit.cls !== 'path' || hit.kind !== 'ground') return hit.y
+    let bed = hit.y
+    for (const c of this.candidates(x, z, half + .35)) {
+      if (c.wayId === hit.wayId || this.classOf(c.wayId) !== 'path') continue
+      const p = this.profileOf(c.wayId)
+      if (!p || p.dive || p.straight || !p.kind.every(k => k === 'ground')) continue
+      const y = profileAt(p, c.t)
+      if (hit.y - y < 1.5) bed = Math.min(bed, y)
+    }
+    return bed
   }
 
   // Shared by adjacent terrain cells and the rider. Re-solving a profile

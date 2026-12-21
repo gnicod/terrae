@@ -228,6 +228,54 @@ float fwMask = 0.0;
 float fwAvg = 0.0;
 float fwGeo = step(abs(vWin.z + 1.0), 0.1);
 vec2 fwW = max(fwidth(vWin.xy), vec2(1e-4));
+// Paint fine joinery on the existing quads. Fade it by projected size
+// and distance so the windowed twin can blend back into the plain wall.
+if (vWin.z < -.5 && (vWin.z > -2.5 || vWin.z < -4.5)) {
+  float trim = (1. - smoothstep(.042, .11, max(fwW.x, fwW.y))) *
+               (1. - smoothstep(56., 96., length(vViewPosition)));
+  vec2 p = vWin.xy;
+  vec2 edge = min(p, 1. - p);
+  if (vWin.z > -2.5) {
+    // Reflected sky above a darker interior and a painted cross sash.
+    vec2 d = abs(p - vec2(.5, .61));
+    vec2 sash = 1. - smoothstep(vec2(.014), vec2(.026) + fwW * .65, d);
+    float rim = 1. - smoothstep(.023, .044 + fwW.x, min(edge.x, edge.y * 1.25));
+    float bars = max(rim, max(sash.x, sash.y)) * trim;
+    float sky = smoothstep(.39, .87, p.y + (p.x - .5) * .32);
+    diffuseColor.rgb += vec3(.034, .078, .128) * sky * trim;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.71, .66, .53), bars * .84);
+    fwGeo *= 1. - bars;
+  } else if (vWin.z > -5.5) {
+    float panel = fcBox(vec2(p.x, fract(p.y * 2.)), vec2(.5), vec2(.355, .385), fwW * vec2(1., 2.));
+    float knob = fcBox(p, vec2(.86, .47), vec2(.046, .022), fwW);
+    diffuseColor.rgb *= 1. + trim * (.18 - panel * .47);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.87, .55, .14), trim * knob);
+  } else {
+    float slat = 1. - smoothstep(.02, .10, fwW.y);
+    float inset = fcBox(p, vec2(.5), vec2(.38, .44), fwW);
+    float hinge = fcBox(vec2(p.x, abs(p.y - .5)), vec2(.5, .32), vec2(.44, .021), fwW);
+    diffuseColor.rgb *= 1. + trim * (.13 - inset * (.15 + slat * .38 * step(.67, fract(p.y * 9.))) - hinge * .58);
+  }
+}
+// Field walls use the spare negative tags (-3 face, -4 coping). Their
+// courses follow the crest on slopes and fade before the seams alias.
+if (vWin.z < -2.5 && vWin.z > -4.5) {
+  float depth = vWin.y;
+  float px = max(fwW.x, fwW.y);
+  float keep = 1. - smoothstep(.035, .20, px);
+  float course = floor((depth - .145) * 4.);
+  float cap = 1. - step(.145, depth);
+  float size = mix(.5, 1., cap);
+  float u = vWin.x / size + .5 * mod(course, 2.);
+  float tone = fract(dot(vec2(mod(floor(u), 256. / size), course), vec2(.618, .382)));
+  float joint = abs(fract(u + .5) - .5) * size;
+  float bed = abs(fract((depth - .145) * 4. + .5) - .5) * .25;
+  float seam = 1. - smoothstep(.002, .018 + px, mix(min(joint, bed), joint, cap));
+  float lip = 1. - smoothstep(.01, .045 + px, abs(depth - .16));
+  float patina = smoothstep(.46, .84, depth);
+  diffuseColor.rgb *= mix(vec3(1., .94, .81), vec3(.55, .57, .49), patina);
+  diffuseColor.rgb *= 1. + keep * (.32 * (tone - .5) - .27 * seam - .23 * lip + .15 * cap);
+}
 // Negative metres are below the door threshold. Use the existing
 // wall frame for staggered stone courses on both meshes, with no
 // extra texture reads. Keep the cellar lights out of the glow mask.

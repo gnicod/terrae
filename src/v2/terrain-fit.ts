@@ -56,7 +56,11 @@ export interface TerrainFit {
 export function terrainFloor(plan: TerrainPlan, lines: ConformLine[], i: number): number {
   if (i < plan.nBorder || plan.kind[i] === VERTEX_SHORE) return Infinity
   if (plan.kind[i] !== VERTEX_ROW) return -Infinity
-  const own = lines[plan.line[i]]?.y[plan.sample[i]]
+  // A bank sample may land in the middle of a lower switchback.
+  // Only protect the original level of the carriageway itself.
+  const line = lines[plan.line[i]]
+  if (!line || Math.abs(plan.off[i]) > STRIP_HALF_M[line.cls] + .3) return -Infinity
+  const own = line.y[plan.sample[i]]
   return own === undefined ? -Infinity : own - 1.5
 }
 

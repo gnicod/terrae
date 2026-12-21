@@ -1,3 +1,4 @@
+import { hillsideCards, hillsidePatch } from './hillside'
 import { churchSightlines } from '../shared/churches'
 import { onTenerife } from '../shared/atmosphere'
 // World v2 trees of a cell (job J11): wires the pure placement (lib/world-v2/cell-flora.ts) to the cell's data, then builds
@@ -40,7 +41,7 @@ export const NEAR_ROAD_M = 160
  * the world's LOD_NEAR_RESERVE_TRIS; each species counts its own far triangles against the caps (`weight`). Was 144 (J11)
  */
 export const FULL_TREE_TRIS = 30
-export const CARD_TRIS = 3 // a needle card is 2 triangles and a broadleaf diamond card 4: the budget counts the mix
+export const CARD_TRIS = 3 // a needle card is 2 triangles and a broadleaf card 4: the budget counts the mix
 
 /** The caps that fit `allow` triangles: full trees give way first (their places become cards), then the cards thin */
 export function treeCaps(full: number, cards: number, allow?: number): { full: number; cards: number } {
@@ -178,6 +179,8 @@ export interface VegetationArgs {
   geometry: DetailGeometry
   /** Triangles this R0 cell's trees may cost (the dense-cell rule, J11b): full trees give way to cards, then cards thin; no cap without it */
   allow?: number
+  /** Additional silhouettes already priced in the fixed terrain budget. */
+  hillCards?: number
   ground?: { look: GroundLookHandle; data: GroundData }
   /** J13b: the rider's road (the world's route distance) and the full trees granted beside it, placed before any other */
   route?: { dist: (x: number, z: number, maxR: number) => number; full: number; /** FR1: `woodScale` of the cell (0 = not a wood by the route) */ wood?: number; /** The route's own polylines where no road carries it (J13b) */ gaps?: Array<{ sx: ArrayLike<number>; sz: ArrayLike<number>; cls?: ProfileClass }> }
@@ -303,11 +306,16 @@ export function* buildCellVegetation(a: VegetationArgs): Steps<VegetationResult>
   const routeDist = a.route?.dist
   const placed = yield* placeTrees(probes, verge, {
     fullCap: caps.full + routeFull,
-    cardCap: caps.cards,
+    cardCap: caps.cards + (a.hillCards ?? 0),
     nearM: NEAR_ROAD_M,
     density: d,
     seed,
     groves: !grovesOff(),
+    gardens: a.hillCards && a.reuse ? { houses: a.reuse.houses, cap: Math.floor(a.hillCards / 5) } : undefined,
+    // Continue the groves into the outer ring from its existing card
+    // budget. Reserve most sites there for mapped woodland.
+    hillside: a.hillCards ? hillsidePatch
+      : ring === 1 && data.mvtOk && hillsideCards(d) ? hillsidePatch : undefined,
     pieceMs: 5,
     // J13b pass 3: the caps were set in FULL_TREE_TRIS a tree; each species counts its own far triangles (a spruce 11, an oak 38)
     weight: (sp) => speciesTris(a.mats, sp) / FULL_TREE_TRIS,

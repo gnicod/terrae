@@ -1,3 +1,4 @@
+import { paintHillside } from './hillside'
 import { onTenerife } from '../shared/atmosphere'
 // World v2 ground look (job J10): the colour of the ground, its season and its climate, for the cells.
 //
@@ -415,10 +416,12 @@ export function createGroundLook(o: GroundLookOptions): GroundLookHandle {
     const cell = cellAt(x, z)
     const plain = m.a === 'temperate' && !m.b
     const n = plain && !bands ? 1 : weightsAt(cell, m, alt)
+    let meadow = true
     let sum = 0
     for (let i = 0; i < n; i++) {
       const lk = plain ? lookAt(x, z) : pfLookOf(cell, ids[i], season)
       const code = osmCode || codeOf(x, z, lk, far)
+      if (code !== 0 && code !== GROUND_CODE.grass && code !== WC_SHRUB_CODE) meadow = false
       const c = terrainColor(n === 1 ? out : PF_TMP, groundOfLook(lk, cell), alt, ny, x, z, code, nz)
       if (n === 1) break
       if (i === 0) out.setRGB(0, 0, 0)
@@ -429,6 +432,11 @@ export function createGroundLook(o: GroundLookOptions): GroundLookHandle {
       sum += w
     }
     if (n > 1) out.multiplyScalar(1 / sum)
+    if (meadow && ny > .72) {
+      const slope = smoothstep01((ny - .72) / .16)
+      const woodland = smoothstep01((cell.info.treelineM - alt) / 180)
+      paintHillside(out, x, z, slope * woodland, plain && season === 'summer')
+    }
     if (bands) applyBands(out, cell, n, x, z, alt, ny)
     return out
   }

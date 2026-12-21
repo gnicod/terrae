@@ -198,6 +198,41 @@ export class NodeHeights {
     return h
   }
 
+  /** A preview tile can read the roof of a tower at one junction and
+   * street level at the next. Share impossible rises between the newly
+   * solved junctions before easing the roads. Knots move as one and
+   * previously drawn neighbours stay fixed. */
+  limitRises(groups: number[][], links: { from: number; to: number; rise: number }[], floors?: ReadonlyMap<number, number>): void {
+    const movable = new Map<number, number[]>()
+    for (const group of groups) {
+      if (group.some(id => this.rings.has(id))) continue
+      let level = -Infinity
+      for (const id of group) {
+        movable.set(id, group)
+        level = Math.max(level, floors?.get(id) ?? -Infinity)
+      }
+      if (level > this.heights.get(group[0])!) for (const id of group) this.heights.set(id, level)
+    }
+    const move = (group: number[], level: number) => {
+      for (const id of group) this.heights.set(id, level)
+    }
+    for (let pass = 0; pass < 12; pass++) {
+      let changed = false
+      for (const { from, to, rise } of links) {
+        const a = this.heights.get(from)!, b = this.heights.get(to)!
+        const extra = Math.abs(b - a) - rise
+        if (extra <= .005) continue
+        const first = movable.get(from), last = movable.get(to)
+        if (!first && !last) continue
+        const shift = Math.sign(b - a) * extra / (first && last ? 2 : 1)
+        if (first) move(first, a + shift)
+        if (last) move(last, b - shift)
+        changed = true
+      }
+      if (!changed) break
+    }
+  }
+
   /** J14: a node height solved elsewhere (a cell blob), kept as given; the first one wins like a solve does */
   load(nodeId: number, height: number): void {
     if (!this.heights.has(nodeId)) this.heights.set(nodeId, height)

@@ -2,7 +2,7 @@
 // between solved nodes, in metres (the OSM samples are very uneven). A
 // constant grade with linear entry/exit ramps has a closed-form integral,
 // so we can hit the far anchor exactly without a last-sample correction.
-import { GRADE_CAP, MOUTH_BLEND_M, MOUTH_FLAT_M, MOUTH_MIN_FLAT_M, type Profile, type WaySamples } from './road-profile'
+import { GRADE_CAP, limitGrades, MOUTH_BLEND_M, MOUTH_FLAT_M, MOUTH_MIN_FLAT_M, type Profile, type WaySamples } from './road-profile'
 
 const RECOVERY_M = 120
 const RAMP_M = 40
@@ -198,4 +198,67 @@ export function refineSharedCuts(p: Profile, samples: WaySamples, raw: Float64Ar
     profile: { ...p, s: Float32Array.from(pos), y: Float32Array.from(heights), nodeAt: nodes, kind },
     x: Float64Array.from(x), z: Float64Array.from(z), raw: Float64Array.from(ground),
   }
+}
+
+// A rendered vector tile has no surveyed vertical profile. Leave
+// room for the vertical curves on major roads between the junctions.
+export const previewCap = (cls: Profile['cls']) => cls === 'secondary' ? .16 : cls === 'tertiary' ? .18 : GRADE_CAP[cls]
+
+// Only a quarter of the normal rise is available over the first
+// four metres of a junction. This leaves space for a cross street.
+export const approachRun = (distance: number) => distance - .75 * Math.min(4, distance)
+
+/** After solving junctions a pinned sample can sit metres above or below
+ * its neighbours. Refit only excessive grades between fixed points. Keep
+ * structural spans intact and allow an unconnected end to move. */
+export function repairGrades(p: Profile, osm: ArrayLike<number>, solved: (id: number) => boolean): Profile {
+  const { y, s, nodeAt, kind } = p
+  if (p.straight || p.dive || s.length < 2) return p
+  const cap = previewCap(p.cls)
+  let out: Float32Array | undefined
+  let start = 0, fixed = false, node = 0, steep = false
+  for (let i = 0; i < s.length; i++) {
+    let pin = kind[i] === 'tunnel'
+    while (node < nodeAt.length && nodeAt[node] === i) {
+      if (osm[node] && solved(osm[node])) pin = true
+      node++
+    }
+    if (i > start && Math.abs(y[i] - y[i - 1]) > cap * (s[i] - s[i - 1]) + .01) steep = true
+    if (!pin && i + 1 < s.length) continue
+    const span = s[i] - s[start]
+    if (steep && span > .01 && (i - start > 1 || !fixed || !pin)) {
+      const values = Float64Array.from(y.subarray(start, i + 1))
+      const last = i - start
+      const excess = Math.abs(values[last] - values[0]) - cap * span
+      if (excess > 0) {
+        const shift = Math.sign(values[last] - values[0]) * excess
+        if (!fixed) values[0] += pin ? shift : shift / 2
+        if (!pin) values[last] -= fixed ? shift : shift / 2
+      }
+      const fit = limitGrades(s.subarray(start, i + 1), values, cap)
+      out ??= y.slice()
+      out.set(fit, start)
+    }
+    if ((fixed || pin) && span > .01 && i > start + 1) {
+      // Keep a low crossfall over the junction mouth. Respect both
+      // anchors even when a previously loaded tile fixed their heights.
+      const rise = Math.abs(y[i] - y[start])
+      const half = span / 2
+      const endRun = (d: number) => d <= half ? approachRun(d) : 2 * approachRun(half) - approachRun(span - d)
+      const rate = Math.max(cap, rise / (2 * approachRun(span / 2)))
+      for (let k = start + 1; k < i; k++) {
+        const a = fixed ? rate * endRun(s[k] - s[start]) : Infinity
+        const b = pin ? rate * endRun(s[i] - s[k]) : Infinity
+        const val = (out ?? y)[k]
+        const clamped = Math.max(y[start] - a, y[i] - b, Math.min(val, y[start] + a, y[i] + b))
+        if (Math.abs(val - clamped) < .001) continue
+        out ??= y.slice()
+        out[k] = clamped
+      }
+    }
+    start = i
+    fixed = pin
+    steep = false
+  }
+  return out ? { ...p, y: out } : p
 }

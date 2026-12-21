@@ -145,6 +145,17 @@ describe('placeTrees', () => {
     const plain = place(p, lines, { ...OPT, fullCap: 12, cardCap: 0 })
     expect(plain.sites.filter((s) => Math.abs(s.z - 200) < 20).length).toBeLessThan(12)
   })
+  it('never walks back from a bridge onto the projected verge of the exit road', () => {
+    const line: VergeLine = {
+      id: -4, cls: 'secondary', sx: [20, 200, 300, 700], sz: [300, 300, 300, 300],
+      kind: ['ground', 'bridge', 'ground', 'ground'],
+    }
+    const route = { dist: () => 0, maxM: 60, spacingM: 4, cap: 100 }
+    const p = probes({ osmCode: () => 1, wcAt: () => WC.grass, roadDist: (_x, z) => Math.abs(z - 300) - 3 })
+    const spots = place(p, [line], { ...OPT, route, cardCap: 0, fullCap: 100 })
+    expect(spots.stats.route).toBeGreaterThan(10)
+    expect(spots.sites.slice(0, spots.stats.route).every(s => s.x >= 300 && s.x <= 700)).toBe(true)
+  })
   it('FR1: a wooded stretch by the route is a closed forest: full trunks past the verge band, cards from 10 m of a road out to 300 m', () => {
     const n = 60
     const sx = Array.from({ length: n }, (_, i) => 20 + i * 15)
@@ -268,4 +279,73 @@ it('reserves the lowest boughs of mature conifers next to the road', () => {
     expect(clearR(species, 1.3)).toBeCloseTo(SPECIES[species].crownR * 1.3)
   }
   expect(clearR('oak', 1.4)).toBe(.4)
+})
+
+describe('garden trees', () => {
+  const houses = Array.from({ length: 20 }, (_, i) => ({
+    rect: { cx: 80 + i % 5 * 70, cz: 80 + Math.floor(i / 5) * 70, w: 12, d: 8, ux: 1, uz: 0 },
+  }))
+  const options = { ...OPT, fullCap: 0, cardCap: 12, gardens: { houses, cap: 8 } }
+  const lawns = probes({ osmCode: () => 5, wcAt: () => 0, roadDist: () => 65, blocked: () => false })
+  it('uses the existing budget and leaves the centre of each frontage clear', () => {
+    const { sites, stats } = place(lawns, [], options)
+    expect(stats.gardens).toBe(8)
+    expect(stats.cards).toBeLessThanOrEqual(options.cardCap)
+    expect(stats.full).toBe(0)
+    for (const tree of sites.slice(0, stats.gardens)) {
+      expect(houses.some(({ rect: r }) => {
+        const dx = Math.abs(r.cx - tree.x), dz = Math.abs(r.cz - tree.z)
+        return dx > r.w / 2 && dx < 14 && dz > r.d / 2 && dz < 11
+      })).toBe(true)
+    }
+  })
+  it('protects the foreground, neighbouring buildings, farmland, roads and water', () => {
+    for (const patch of [
+      { roadDist: () => 4 }, { blocked: () => true }, { hit: () => true },
+      { wcAt: () => WC.built }, { wcAt: () => WC.water }, { osmCode: () => 2 },
+      { treeShare: () => 0 }, { owns: () => false }, { groundY: () => 2950 },
+    ]) expect(place({ ...lawns, ...patch }, [], options).stats.gardens).toBe(0)
+    const route = { dist: () => 20, maxM: 60, spacingM: 4, cap: 0 }
+    expect(place(lawns, [], { ...options, route }).stats.gardens).toBe(0)
+    expect(place(lawns, [], { ...options, route, fullCap: 5 }).stats.gardens).toBe(5)
+  })
+})
+
+describe('V2 hillside planting', () => {
+  const meadow = probes({ osmCode: () => 1, wcAt: () => WC.grass, roadDist: () => 450, anchors: [] })
+  const options = { ...OPT, hillside: () => 1, cardCap: 350 }
+
+  it('fills the middle distance deterministically within the existing allowance', () => {
+    const before = place(meadow, [], { ...options, hillside: undefined })
+    const after = place(meadow, [], options)
+    expect(after.stats.cards).toBeGreaterThan(before.stats.cards)
+    expect(after.stats.cards).toBeLessThanOrEqual(options.cardCap)
+    expect(after.stats.full).toBe(0)
+    expect(place(meadow, [], { ...options, now: () => 0 }).sites).toEqual(after.sites)
+    expect(place(meadow, [], { ...options, groves: false }).sites)
+      .toEqual(place(meadow, [], { ...OPT, cardCap: 350, groves: false }).sites)
+  })
+
+  it('places distant groves beyond the road network from the card budget alone', () => {
+    const remote = { ...meadow, roadDist: () => Infinity }
+    const o = { ...options, fullCap: 0 }
+    const result = place(remote, [], o)
+    expect(result.stats.full).toBe(0)
+    expect(result.stats.cards).toBeGreaterThan(place(remote, [], { ...o, hillside: undefined }).stats.cards)
+    expect(result.stats.cards).toBeLessThanOrEqual(o.cardCap)
+    expect(place({ ...remote, wcAt: () => WC.water }, [], o).sites).toHaveLength(0)
+  })
+
+  it('retains existing placement on excluded land and honours every clearance veto', () => {
+    for (const change of [
+      { wcAt: () => WC.crop }, { osmCode: () => 5 }, { wcAt: () => WC.built },
+      { wcAt: () => WC.water }, { treeShare: () => 0 }, { groundY: () => 2200 },
+      { groundY: (x: number) => x * 2 }, { blocked: () => true }, { hit: () => true },
+      { owns: () => false }, { roadDist: () => 2 }, { roadDist: () => 750 },
+      { osmOk: false, wcAt: () => 0, osmCode: () => 0 },
+    ]) {
+      const field = { ...meadow, ...change }
+      expect(place(field, [], options).sites).toEqual(place(field, [], { ...options, hillside: undefined }).sites)
+    }
+  })
 })

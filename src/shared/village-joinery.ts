@@ -101,7 +101,8 @@ export function streetJoinery(g: TriBuilder, style: ResolvedStyle, input: HouseI
       const space = (face === 'f' || face === 'b' ? hw : hd) - Math.abs(u)
       if (space < .7) return false
       fit('casement', u, y)
-      if (!showpiece && space > 1.1) {
+      const featured = !showpiece && space > 1.1
+      if (featured) {
         // One dressed bay per street facade. Keep the 144 triangle cap.
         if (southern && y > 3 && seed % 2) fit('balcon', u, y)
         else if (southern && seed % 3 === 0) fit('store', u, y)
@@ -110,7 +111,10 @@ export function streetJoinery(g: TriBuilder, style: ResolvedStyle, input: HouseI
         showpiece = true
       }
       if (shutters && space > 1.1) fit('shutters', u, y)
-      if ((seed + Math.round(3 * u + y)) % 4 === 0) fit('planter', u, y)
+      // A second planter goes to a different bay, never on top of
+      // the planter or ivy already placed on the first one.
+      const windowSeed = seed + Math.round(3 * u + y)
+      if (!featured && space > 1.1 && windowSeed % (style.id === 'franche-comte' ? 2 : 4) === 0) fit('planter', u, y)
       return true
     },
   }

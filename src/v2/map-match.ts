@@ -124,7 +124,8 @@ const MAX_TURN_RAD = (MAX_TURN_DEG * Math.PI) / 180
 export class RouteMatcher {
   readonly samples: RouteSamples
   /** Matched way id per sample, 0 = gap (no road yet or none) */
-  readonly wayId: Int32Array
+  // Tile-generated way IDs can be negative and exceed 32 bits. Preserve the full JS integer.
+  readonly wayId: Float64Array
   /** Metres along that way (its own order) */
   readonly t: Float64Array
   /** +1 the route runs along the way's order, -1 against it */
@@ -143,7 +144,7 @@ export class RouteMatcher {
   constructor(net: MatchNetwork, samples: RouteSamples) {
     this.net = net
     this.samples = samples
-    this.wayId = new Int32Array(samples.n)
+    this.wayId = new Float64Array(samples.n)
     this.t = new Float64Array(samples.n)
     this.dir = new Int8Array(samples.n)
     this.d = new Float32Array(samples.n)
@@ -218,9 +219,11 @@ export class RouteMatcher {
     let bestDir = 1
     let bestTurn = 0
     const cands = this.net.candidates(x, z, MATCH_MAX_M)
+    let localPreview = false
     let roadD = Infinity
     let endNode: number | undefined
     for (const c of cands) {
+      if (c.wayId < 0 && c.d <= 3) localPreview = true
       if (c.wayId === prevWay) endNode = c.endNode
       if (c.d >= roadD) continue
       const k = this.net.wayOf(c.wayId)?.k
@@ -229,7 +232,11 @@ export class RouteMatcher {
       if (Math.min(f, Math.PI - f) <= MAX_TURN_RAD) roadD = c.d
     }
     for (const c of cands) {
-      if (roadD < Infinity) {
+      // Free rides on synthetic vector ways follow these very roads.
+      // Prefer the local segment over a nearby parallel road even on a
+      // track or where the long bearing window straddles a tight turn.
+      if (localPreview && (c.wayId >= 0 || c.d > 3)) continue
+      if (!localPreview && roadD < Infinity) {
         const k = this.net.wayOf(c.wayId)?.k
         if (k !== undefined && !isCarriageway(k) && roadD <= (k === 'cycleway' ? CYCLEWAY_RANGE_M : FOOT_RANGE_M)) continue
       }
@@ -237,10 +244,10 @@ export class RouteMatcher {
       const fwd = angleBetween(h, wayHeading)
       const back = Math.PI - fwd
       const turn = Math.min(fwd, back)
-      if (turn > MAX_TURN_RAD) continue
-      let score = c.d + (turn * 180 / Math.PI) * DEG_COST_M
-      if (c.wayId === prevWay) score -= STAY_BONUS_M
-      else if (prevNodes) {
+      if (!localPreview && turn > MAX_TURN_RAD) continue
+      let score = c.d + turn * (localPreview ? .65 : 180 / Math.PI * DEG_COST_M)
+      if (c.wayId === prevWay) score -= localPreview ? .35 : STAY_BONUS_M
+      else if (!localPreview && prevNodes) {
         const nodes = this.net.wayOf(c.wayId)?.osm
         // At an OSM split, a continuation in the travel direction is the
         // same road. Favour neither side once the old projection clamps.

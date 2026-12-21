@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import * as THREE from 'three'
 import { runSync } from '../shared/steps'
+import { RouteIndex } from '../shared/route-index'
+import { trackFromLocal } from '../shared/route-track'
 import type { NetLine } from '../v2/road-network'
 import { buildRoadMesh, junctionPlans, stationsOf, thinStations, vkink } from './cell-road-mesh'
 
@@ -29,7 +31,7 @@ const material = new THREE.MeshBasicMaterial()
 function cut(mesh: THREE.Mesh | null, border: number): string[] {
   const p = mesh!.geometry.getAttribute('position')
   const out: string[] = []
-  for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i) - border) < 0.5) out.push(`x=${p.getX(i)} z=${p.getZ(i).toFixed(4)} y=${p.getY(i).toFixed(4)}`)
+  for (let i = 0; i < p.count; i++) if (Math.abs(p.getX(i) - border) < 1e-5) out.push(`x=${p.getX(i)} z=${p.getZ(i).toFixed(4)} y=${p.getY(i).toFixed(4)}`)
   return [...new Set(out)].sort()
 }
 
@@ -135,6 +137,24 @@ describe('junctionPlans mitre (J13b)', () => {
     }
   })
 
+  it('joins a short clipped link through a gentle bend', () => {
+    const a = withNodes(line(1, -6, 0, 0, 0, 'secondary'), 11, 7)
+    const b = withNodes(line(2, 0, 0, 70, 18, 'secondary'), 7, 12)
+    const plans = junctionPlans([a, b])
+    expect(plans.get(1)!.mit1).toBeDefined()
+    expect(plans.get(1)!.mit1).toEqual(plans.get(2)!.mit0)
+  })
+
+  it('covers the outside of an unmitred right-angle split across the cell edge', () => {
+    const a = withNodes(line(1, -100, 0, 0, 0, 'residential'), 11, 7)
+    const b = withNodes(line(2, 0, 0, 0, 100, 'residential'), 7, 12)
+    for (const l of [a, b]) l.profile.y.fill(400)
+    const mesh = runSync(buildRoadMesh([a, b], { minX: .25, maxX: 120, minZ: -100, maxZ: 100 }, material))!
+    const ray = new THREE.Raycaster(new THREE.Vector3(1, 500, -1), new THREE.Vector3(0, -1, 0))
+    expect(ray.intersectObject(mesh)[0].point.y).toBeCloseTo(400.05, 2)
+    mesh.geometry.dispose()
+  })
+
   it('leaves a straight continuation and a bend sharper than MITRE_MAX_RAD square', () => {
     const a = withNodes(line(1, -100, 0, 0, 0, 'tertiary'), 11, 7)
     expect(junctionPlans([a, withNodes(line(2, 0, 0, 100, 0, 'tertiary'), 7, 12)]).get(1)!.sk1).toBe(0)
@@ -215,4 +235,121 @@ it('draws tapered pavement and paint at the same width across a cell cut', () =>
   expect(edges).toBeGreaterThanOrEqual(2)
   west.geometry.dispose()
   east.geometry.dispose()
+})
+
+describe('inner bend cap smoothing', () => {
+  it('eases the inside edge back to full width instead of jumping between rows', () => {
+    // A hairpin: straight, tight 180-degree turn, straight again.
+    // Points every 2 m; the apex has a radius of about 3 m.
+    const pts: Array<[number, number]> = []
+    for (let i = 0; i <= 10; i++) pts.push([i * 2, 0]) // straight in, +x
+    for (let i = 1; i <= 8; i++) {
+      const a = (i / 8) * Math.PI
+      pts.push([20 + Math.sin(a) * 3, 3 - Math.cos(a) * 3]) // semicircle apex
+    }
+    for (let i = 1; i <= 10; i++) pts.push([20 - i * 2, 6]) // straight out, -x
+
+    const n = pts.length
+    const sx = Float64Array.from(pts, p => p[0])
+    const sz = Float64Array.from(pts, p => p[1])
+    const s = new Float32Array(n)
+    for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(sx[i] - sx[i - 1], sz[i] - sz[i - 1])
+    const y = new Float32Array(n)
+    const way = { id: 1, k: 'secondary', osm: [], x: [pts[0][0], pts[n - 1][0]], z: [pts[0][1], pts[n - 1][1]] }
+    const l: NetLine = {
+      wayId: 1, cls: 'secondary', x: [pts[0][0], pts[n - 1][0]], z: [pts[0][1], pts[n - 1][1]],
+      sx, sz, bench: new Uint8Array(n),
+      profile: { s, y, kind: new Array(n).fill('ground'), nodeAt: new Int32Array([0, n - 1]), cls: 'secondary', straight: false },
+      way,
+    }
+
+    const mesh = runSync(buildRoadMesh([l], { minX: -100, maxX: 100, minZ: -100, maxZ: 100 }, material))!
+    const pos = mesh.geometry.getAttribute('position')
+    const road = mesh.geometry.getAttribute('aRoad')
+
+    // aRoad carries uncompressed shader coordinates. Measure the drawn
+    // carriageway itself, from each crown to the two neighbouring edges.
+    const widths: number[] = []
+    for (let i = 1; i < pos.count; i++) {
+      if (road.getX(i) !== 0) continue
+      const width = (j: number) => Math.hypot(pos.getX(i) - pos.getX(j), pos.getZ(i) - pos.getZ(j))
+      widths.push(width(i - 1))
+      expect(width(i + 1)).toBeCloseTo(widths[0], 4)
+      if (widths.length > 1) {
+        const ds = road.getY(i) - road.getY(i - 3)
+        expect(Math.abs(widths.at(-1)! - widths.at(-2)!)).toBeLessThanOrEqual(ds * .34 + .001)
+      }
+    }
+    expect(widths.length).toBeGreaterThan(10)
+    expect(Math.min(...widths)).toBeLessThan(widths[0] - .2)
+    mesh.geometry.dispose()
+  })
+})
+
+it('keeps the lane across a tile border even if the centre never crosses it', () => {
+  const road = line(1, -1, -80, -1, 80)
+  const mesh = runSync(buildRoadMesh([road], { minX: 0, maxX: 100, minZ: -100, maxZ: 100 }, material))!
+  const ray = new THREE.Raycaster(new THREE.Vector3(1, 500, 0), new THREE.Vector3(0, -1, 0))
+  const hit = ray.intersectObject(mesh)[0]
+  expect(hit.point.y).toBeCloseTo(405.66, 2)
+  mesh.geometry.dispose()
+})
+
+it('meets the visible grade across both halves of a sloping four-way intersection', () => {
+  const arms = [
+    line(1, -100, 0, 0, 0), line(2, 0, 0, 100, 0),
+    line(3, 0, -100, 0, 0, 'residential'), line(4, 0, 0, 0, 100, 'residential'),
+  ]
+  arms.forEach((l, i) => {
+    l.way.osm = i % 2 ? [10, i + 1] : [i + 1, 10]
+    for (let j = 0; j < l.sx.length; j++) l.profile.y[j] = 400 + .1 * l.sx[j]
+  })
+  const mesh = runSync(buildRoadMesh(arms, { minX: -150, maxX: 150, minZ: -150, maxZ: 150 }, material))!
+  for (const x of [-2, 2]) {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, 500, .1), new THREE.Vector3(0, -1, 0))
+    const hits = ray.intersectObject(mesh)
+    expect(hits.length).toBeGreaterThanOrEqual(2)
+    for (const hit of hits) expect(Math.abs(hit.point.y - (400.07 + x * .1))).toBeLessThan(.05)
+  }
+  mesh.geometry.dispose()
+})
+
+it('follows a shallow bend on a narrow trail even when the heading changes by less than five degrees', () => {
+  const trail = line(1, 0, 0, 30, 0, 'path')
+  trail.sz = Float64Array.of(0, .42, .42, 0)
+  const mesh = runSync(buildRoadMesh([trail], { minX: -10, maxX: 40, minZ: -10, maxZ: 10 }, material))!
+  const ray = new THREE.Raycaster(new THREE.Vector3(15, 500, 1.42), new THREE.Vector3(0, -1, 0))
+  expect(ray.intersectObject(mesh).length).toBeGreaterThan(0)
+  mesh.geometry.dispose()
+})
+
+it('keeps the queryable road crown through a mountain tunnel and omits buried dives', () => {
+  const tunnel = line(1, 0, 0, 40, 0)
+  tunnel.profile.kind.fill('tunnel')
+  tunnel.profile.straight = true
+  const bounds = { minX: -5, maxX: 45, minZ: -10, maxZ: 10 }
+  const mesh = runSync(buildRoadMesh([tunnel], bounds, material))!
+  const ray = new THREE.Raycaster(new THREE.Vector3(20, 500, 0), new THREE.Vector3(0, -1, 0))
+  expect(ray.intersectObject(mesh)[0].point.y).toBeCloseTo(401.47, 3)
+  mesh.geometry.dispose()
+  tunnel.profile.dive = true
+  expect(runSync(buildRoadMesh([tunnel], bounds, material))).toBeNull()
+})
+
+it('settles low overlapping strips on a matched lane without pulling a higher deck down', () => {
+  const track = trackFromLocal([[0, 0], [30, 0]], () => 400, { step: 1 })!
+  const ride = { track, index: new RouteIndex(track), drawn: new Uint8Array(track.n).fill(1), wayId: new Float64Array(track.n).fill(1) }
+  const lines = [400, 400.8, 405].map((h, i) => {
+    const l = line(i + 1, 0, 0, 30, 0)
+    l.profile.y.fill(h)
+    return l
+  })
+  const mesh = runSync(buildRoadMesh(lines, { minX: -5, maxX: 35, minZ: -10, maxZ: 10 }, material, undefined, undefined, ride))!
+  const ray = new THREE.Raycaster(new THREE.Vector3(12, 500, .01), new THREE.Vector3(0, -1, 0))
+  const hits = ray.intersectObject(mesh)
+  expect(hits.length).toBe(3)
+  expect(hits[0].point.y).toBeCloseTo(405.07, 2)
+  // The crossfall starts at the crown. At 1 cm off-centre the seam must stay below 1 mm.
+  expect(Math.abs(hits[1].point.y - hits[2].point.y)).toBeLessThan(.001)
+  mesh.geometry.dispose()
 })

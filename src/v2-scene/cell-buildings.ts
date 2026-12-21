@@ -117,7 +117,35 @@ const MAX_PIECES = 10
 const CHURCH_EDGE_M = 2
 const FLUSH_TRIS = 1500
 
+// A small session-relative seed makes the first Park-Miller draw (wall
+// colour) almost identical for a whole street. Mix metre-scale geographic
+// coordinates so the same house also keeps its palette on another ride.
+export function houseSeed(lng: number, lat: number): number {
+  const x = Math.round(lng * 1e5)
+  const y = Math.round(lat * 1e5)
+  let h = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca77)
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d)
+  return (h ^ (h >>> 15)) >>> 0
+}
+
+// Broaden the local limewash and tile palette for the streamed villages.
+const village = HOUSE_STYLES['franche-comte']
 const STYLES = Object.fromEntries(Object.entries(HOUSE_STYLES).map(([k, v]) => [k, resolveStyle(v)])) as Record<HouseZone, ResolvedStyle>
+STYLES['franche-comte'] = resolveStyle({
+  ...village,
+  walls: ['#ffedcb', '#e4cfac', '#f9f1dc', '#e6b694', '#dacbb9', '#facf96'],
+  roof: { ...village.roof, colours: ['#ac5032', '#bf663e', '#787878', '#895347', '#995037'] },
+  shutters: { colours: ['#537576', '#824932', '#658367', '#3e5e79', '#9c4e40'], share: 0.8 },
+})
+
+// Weatherboarding under the gable on some of the compact Jura houses.
+// Reuse the same footprint and window budget for both detail levels.
+const boarded: ResolvedStyle = {
+  ...STYLES['franche-comte'],
+  pitch: 0.85,
+  gable: [0.255, 0.091, 0.042],
+  roofShapes: [{ shape: 'gable', weight: 1 }],
+}
 
 /** Where the cell's zone colours come from: Europe's tuned zones until J10 brings the climate window */
 export interface BuildingsEnv {
@@ -613,7 +641,9 @@ export function* buildCellBuildings(a: BuildingsArgs): Steps<{ mesh: THREE.Mesh 
     const inStreet = c.rd < WINDOWS_ROUTE_M
     const near = !inStreet && c.d < DETAIL_M && (sink.total < maxTris * (c.rd < DETAIL_ROUTE_M ? DETAIL_ROUTE_SHARE : DETAIL_SHARE) || maxTris >= CELL_TRIS)
     const plain = !near && maxTris < CELL_TRIS && (inStreet || sink.total >= maxTris * DETAIL_SHARE)
-    const seed = Math.round(clear.cx * 31 + clear.cz * 17)
+    const seed = houseSeed(lng, lat)
+    const style = zone === 'franche-comte' && kind === 'house' && c.b.levels <= 2 && seed % 3 === 0
+      ? boarded : STYLES[zone]
     let fx: HouseFacade | undefined
     if (facadeAt && coreOf) {
       const at = facadeAt(clear.cx, clear.cz)
@@ -626,7 +656,7 @@ export function* buildCellBuildings(a: BuildingsArgs): Steps<{ mesh: THREE.Mesh 
     const reach = fx && kind === 'block' ? 18 : WINDOWS_FACADE_M
     const twin = inStreet && (!budgeted || frontageRank(clear, c.rd) < reach || geoWindows)
     const p0 = sink.total
-    if (addHouse(sink.G, STYLES[zone], { roads: cc.rc, rect: clear, levels: c.b.levels, kind, ground: gnd, height: c.b.height, rnd: seeded(seed), details: near, lod: plain, out: twin ? {} : out, facade: fx, streetGround: ground, streetDist: !routeNear && near && c.d < 55 ? edge : undefined })) {
+    if (addHouse(sink.G, style, { roads: cc.rc, rect: clear, levels: c.b.levels, kind, ground: gnd, height: c.b.height, rnd: seeded(seed), details: near, lod: plain, out: twin ? {} : out, facade: fx, streetGround: ground, streetDist: !routeNear && near && c.d < 55 ? edge : undefined })) {
       if (fx) {
         fxInfo.styles[fx.style]++
         if (fx.core) fxInfo.core++
@@ -638,9 +668,9 @@ export function* buildCellBuildings(a: BuildingsArgs): Steps<{ mesh: THREE.Mesh 
       if (twin) {
         const p1 = sink.total
         const d0 = dsink.total
-        addHouse(dsink.G, STYLES[zone], { roads: cc.rc, rect: clear, levels: c.b.levels, kind, ground: gnd, height: c.b.height, rnd: seeded(seed), details: true, lod: false, out, facade: fx, streetGround: ground, streetDist: c.rd < 55 ? edge : undefined })
+        addHouse(dsink.G, style, { roads: cc.rc, rect: clear, levels: c.b.levels, kind, ground: gnd, height: c.b.height, rnd: seeded(seed), details: true, lod: false, out, facade: fx, streetGround: ground, streetDist: c.rd < 55 ? edge : undefined })
         twins.push([clear.cx, clear.cz, p0, p1, d0, dsink.total])
-        fades.push(detailFade(sink.G, p0 - sink.tris, dsink.G, d0 - dsink.tris, STYLES[zone]))
+        fades.push(detailFade(sink.G, p0 - sink.tris, dsink.G, d0 - dsink.tris, style))
         if (dsink.G.triangles > FLUSH_TRIS) dsink.flush()
       }
       if (audit) inspect(sink.G, (p0 - sink.tris) * 9, gnd, lng, lat)

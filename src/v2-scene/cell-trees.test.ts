@@ -14,6 +14,33 @@ const run = <T>(g: Steps<T>): T => {
 const site = (x: number, sp: TreeSite['sp']): TreeSite => ({ x, y: 0, z: 0, s: 1, rot: 0, k: 0.5, sp, full: true })
 
 describe('cell trees LOD (J13b pass 3)', () => {
+  it('grounds both crossed planes and packs varied silhouettes without extra triangles', () => {
+    const mats = createTreeMats()
+    const sites = [site(20, 'oak'), site(30, 'spruce'), site(40, 'hedge')].map(t => ({ ...t, full: false }))
+    const trees = run(buildCellTrees(sites, mats))
+    expect(trees.info.cards).toBe(3)
+    expect(trees.info.tris).toBe(4 + 2 + 4)
+    const mesh = trees.group.children.find(m => m.userData.kind === 'treeCards') as THREE.Mesh
+    const form = mesh.geometry.getAttribute('aTreeForm')
+    const pos = mesh.geometry.getAttribute('position')
+    const sway = mesh.geometry.getAttribute('aSway')
+    expect(form.normalized).toBe(true)
+    expect(form.count).toBe(pos.count)
+    expect(form.getZ(0)).toBeGreaterThan(0)
+    expect(form.getZ(12)).toBeLessThan(0)
+    expect(form.getZ(18)).toBe(0)
+    for (let i = 0; i < pos.count; i++) {
+      if (form.getY(i) === 0) {
+        expect(pos.getY(i)).toBeCloseTo(-.3)
+        expect(sway.getX(i)).toBeCloseTo(0)
+      } else {
+        expect(form.getY(i)).toBe(1)
+        expect(pos.getY(i)).toBeGreaterThan(0)
+      }
+    }
+    mats.dispose()
+  })
+
   it('keeps the checked cypress dimensions when a full species batch substitutes a stone pine', () => {
     const mats = createTreeMats()
     // Tibidabo. A narrow cypress is the fifth species in the cell.

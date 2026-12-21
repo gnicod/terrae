@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { expect, it, vi } from 'vitest'
 import { GroundRay } from '../engine/ground-ray'
 import { runSync } from '../shared/steps'
-import { groundHeights, indexGroundMesh } from './ground-heights'
+import { deckHeight, groundHeights, indexGroundMesh } from './ground-heights'
 
 it('indexes in slices and keeps the full ray result at crossings, deck edges and misses', () => {
   const pos = [], idx = []
@@ -35,4 +35,10 @@ it('indexes in slices and keeps the full ray result at crossings, deck edges and
   expect(groundHeights(ray, mesh, 0.5, 0)).toEqual([10.25, 3.25])
   geo.dispose()
   mesh.material.dispose()
+})
+
+
+it('matches only the current deck at overlapping turns and bridges', () => {
+  expect(deckHeight([104, 100.15, 98], 100)).toBeCloseTo(100.15)
+  expect(deckHeight([104, 98], 100)).toBeNaN()
 })

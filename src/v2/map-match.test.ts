@@ -14,6 +14,18 @@ function route(pts: Array<[number, number]>) {
 }
 
 describe('map-match', () => {
+  it('stays on the selected preview track beside a parallel main road', () => {
+    const net = new RoadNetwork()
+    const points: Array<[number, number]> = [[0, 0], [60, 0], [60, 50]]
+    net.addWays([
+      way(-61, 'track', points, [10, 11, 12]),
+      way(-62, 'secondary', [[0, -2], [100, -2]], [20, 21]),
+    ])
+    const matcher = new RouteMatcher(net, route(points))
+    matcher.match(0, 1e9)
+    expect(Array.from(new Set(matcher.wayId))).toEqual([-61])
+  })
+
   it('resamples every step of planner distance and ends exactly at the total', () => {
     const r = route([[0, 0], [0, -1000]])
     expect(r.s[1] - r.s[0]).toBeCloseTo(MATCH_STEP_M, 6)
@@ -159,5 +171,44 @@ describe('map-match', () => {
     const b = new RouteMatcher(net, route([[101, -20], [101, -400]]))
     b.match(0, 1e9)
     expect(Array.from(new Set(b.wayId))).toEqual([3])
+  })
+
+  it('keeps stacked switchback legs independent through a hairpin', () => {
+    // Two legs 6 m apart in plan view, running in opposite directions,
+    // joined by a hairpin at the far end. The route climbs leg 1 (north),
+    // hairpins, and descends leg 2 (south). The matcher must not jump to
+    // the neighbouring leg while climbing, even though it lies within
+    // MATCH_MAX_M and runs the route's bearing (in reverse).
+    const net = new RoadNetwork()
+    net.addWays([
+      // Leg 1: south end at (0,0), north end at (0,-200). OSM nodes 1,2.
+      way(1, 'secondary', [[0, 0], [0, -200]], [1, 2]),
+      // Leg 2: north end at (6,-200), south end at (6,0). OSM nodes 3,4.
+      // Shares no node with leg 1 (not a junction, just a stacked switchback).
+      way(2, 'secondary', [[6, -200], [6, 0]], [3, 4]),
+      // Hairpin connector: joins leg 1's north end to leg 2's north end.
+      way(3, 'secondary', [[0, -200], [3, -206], [6, -200]], [2, 5, 3]),
+    ])
+    // Route: up leg 1, around the hairpin, down leg 2
+    const m = new RouteMatcher(net, route([
+      [0, 0], [0, -200], [3, -206], [6, -200], [6, 0],
+    ]))
+    m.match(0, 1e9)
+
+    // Climbing leg 1 (first half): every sample must be on way 1, not way 2
+    const climbEnd = m.indexAt(180)
+    for (let i = 0; i <= climbEnd; i++) {
+      expect(m.wayId[i], `climbing sample ${i} at s=${m.samples.s[i]}`).toBe(1)
+    }
+
+    // Descending leg 2 (last quarter): every sample must be on way 2, not way 1
+    const descStart = m.indexAt(m.samples.s[m.samples.n - 1] - 150)
+    for (let i = descStart; i < m.samples.n; i++) {
+      expect(m.wayId[i], `descending sample ${i} at s=${m.samples.s[i]}`).toBe(2)
+    }
+
+    // The hairpin connector (way 3) must appear between the two legs
+    const ways = new Set(m.wayId)
+    expect(ways.has(3)).toBe(true)
   })
 })

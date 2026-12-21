@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { conformRoads } from './terrain-conform'
+import { terrainFloor } from './terrain-fit'
+import { VERTEX_ROW, VERTEX_SHORE } from './cell-terrain'
 import { TerrainSampler } from './terrain-sampler'
 import { probeRoads } from './road-probe'
 import { refineTriangles } from './terrain-refine'
@@ -101,4 +103,16 @@ describe('conformRoads', () => {
     expect([...count.values()].filter((v) => v === 1).length).toBe(24)
     expect(now.above + now.floating).toBeLessThan((was.above + was.floating) / 10)
   })
+})
+
+it('allows a high trail bank to be cut by a lower road without moving the trail or a shoreline', () => {
+  const plan = {
+    xz: new Float64Array(6), tris: new Uint32Array(0), nBorder: 0,
+    line: new Int32Array(3), sample: new Int32Array(3),
+    kind: Uint8Array.of(VERTEX_ROW, VERTEX_ROW, VERTEX_SHORE), off: Float32Array.of(0, -3, 10),
+  }
+  const floor = (i: number) => terrainFloor(plan, [{ cls: 'path', sx: [0], sz: [0], y: [340], kind: ['ground'] }], i)
+  expect(floor(0)).toBe(338.5)
+  expect(floor(1)).toBe(-Infinity)
+  expect(floor(2)).toBe(Infinity)
 })

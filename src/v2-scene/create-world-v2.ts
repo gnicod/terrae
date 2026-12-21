@@ -29,7 +29,7 @@ import { CellStream, type CellStreamStats } from './cell-stream'
 import { TerrainSampler } from '../v2/terrain-sampler'
 import { bendStats, type BendStats } from '../v2/bend-probe'
 import { probeJunctions, type JunctionProbeResult } from '../v2/junction-probe'
-import { groundHeights } from './ground-heights'
+import { deckHeight, groundHeights } from './ground-heights'
 import { emptyProbe, mergeProbe, probeRoads, type RoadProbeResult } from '../v2/road-probe'
 import { CellDataStore, type CellData, type CellDataStats } from './cell-data'
 import { browserFetchers } from './cell-data-browser'
@@ -117,7 +117,6 @@ import { cellSignData } from './cell-sign-data'
 import { ExtrasData } from './extras-data'
 import type { CellExtrasInfo, LateExtras } from './cell-extras'
 import { buildTrains } from '../shared-scene/rail-scene'
-import type { Track } from '../shared/route-track'
 import { createWorldEngine, type RideControl } from '../engine/engine'
 import { createEngineStream, PREFETCH_R1 } from '../engine/engine-stream'
 import { fixedBodyOf } from '../engine/stream-budget'
@@ -277,6 +276,8 @@ export interface WorldV2Options extends WorldOptions {
   drawRoute?: boolean
   /** Open-ended rides have no start or finish gantry. */
   courseArches?: boolean
+  /** Spacing in metres for map matching. Short free rides can follow tight trail bends more closely. */
+  routeSampleM?: 1 | 2 | 4
   /**
    * E8d, the race as a game plugin: ghosts, the peloton, race props, climb signs and the TV cameras (race-rig.ts createRaceRig).
    * The ride adapter (ride-world-v2.ts) plugs it in; absent = none of them (with drawRoute false there is none either)
@@ -292,6 +293,8 @@ export interface WorldV2Options extends WorldOptions {
 
 /** A scene handle with loading progress and control over the streaming budget. */
 export interface WorldV2Build {
+  /** Sample loaded inland water around the rider, for a scenic opening view. */
+  nearLake: () => boolean
   handle: WorldHandle
   /** Current loading progress */
   loading: () => WorldLoading
@@ -301,6 +304,8 @@ export interface WorldV2Build {
 
 /** What the world is loading now, for a game's loading bars; read it a few times a second, not every frame */
 export interface WorldLoading {
+  /** The rider's immediate neighbourhood. Only detailed cells carry actual water meshes. */
+  core: { total: number; ready: number; missing: number; lakeMeshes: number }
   /** Near cells (R0 detail and R1) drawn, and not finished yet (building, revealing or queued) */
   cellsLive: number
   cellsBuilding: number
@@ -829,7 +834,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   altSource = groundQ.heightAt
   const overlayTrackOf = (pts: readonly RoutePoint[]) => {
     const poly = polyline(pts)
-    const track = new OverlayTrack(store.network, resampleRoute(poly.px, poly.pz, poly.ps), poly.elevAt, groundQ.heightAt)
+    const track = new OverlayTrack(store.network, resampleRoute(poly.px, poly.pz, poly.ps, opts.routeSampleM), poly.elevAt, groundQ.heightAt)
     track.gapLift = 0.1
     return { ot: track, poly }
   }
@@ -840,10 +845,14 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   let surfaceScale = ot.track.total > 0 ? first.poly.plannerTotal / ot.track.total : 1
   let surface: RouteSurface = routeSurface(opts.surface, surfaceScale, reviewSurface())
   const overlay = new RouteOverlay(ot, opts.courseArches)
-  overlay.classOf = (id) => store.network.classOf(id)
   overlay.roadsHeld = (x, z) => !!groundQ.cellAt(x, z)?.dem
   overlay.surfaceIdAt = (s) => surface.idAt(s)
   overlay.groundAt = groundQ.heightAt
+  const roadY = (x: number, z: number, expected: number) => {
+    const mesh = groundQ.cellAt(x, z)?.roads
+    return mesh ? deckHeight(groundHeights(groundRay, mesh, x, z), expected) : NaN
+  }
+  overlay.roadY = roadY
   if (drawRoute) scene.add(overlay.group)
   // Cars on every road of the R0 cells (J11): one instanced mesh, lanes from the live cells, planned in slices
   const traffic = createTraffic(opts.detail ? GEOMETRY[opts.detail.tier].lifeDensity : 1)
@@ -916,10 +925,10 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   }
   const routeDist = (x: number, z: number): number => routeDistR(x, z, 60)
   /** P13a: the route's track and index for the cells' level-crossing signals (built on first use) */
-  const routeFrame = (): { track: Track; index: RouteIndex } | null => {
+  const routeFrame = () => {
     if (!drawRoute) return null
     routeDistR(0, 0, 1)
-    return routeIndex ? { track: ot.track, index: routeIndex } : null
+    return routeIndex ? { track: ot.track, index: routeIndex, drawn: ot.drawn, wayId: ot.matcher.wayId } : null
   }
   /** The route's unit direction at the sample nearest (x, z) within 8 m (traffic: which way a lane runs against the rider's) */
   const routeTangent = (x: number, z: number): [number, number] | null => {
@@ -960,7 +969,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     return Math.max(far.stats().tris, FAR_GUESS) + LOD_NEAR_RESERVE_TRIS + BLD_LOD_RESERVE_TRIS + meshTris(overlay.group) + meshTris(traffic.mesh) + meshTris(crowdGroup) + (race ? race.tris() : 0) + r1Estimate(r1)
   }
   const actor = plugin?.createActor(scene, groundQ.floorAt, (opts.detail ?? DETAIL_LEVELS.medium).hiPolyRiders ? 2.5 : 1,
-    groundQ.drawnAt, ot.track, Math.min(ot.track.total, startM))
+    groundQ.drawnAt, ot.track, Math.min(ot.track.total, startM), roadY)
   const actorGroup = actor?.group ?? new THREE.Group()
   riderGroup = actorGroup
   actorGroup.visible = !!actor && ot.track.n >= 2 && !saddle
@@ -1098,8 +1107,9 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     const track = ot.track
     if (track.n < 2) return
     const p = pose.pos
-    actor?.place(track, dt, ot.halfAt(pose.s))
     const inTube = ot.inTube(pose.s)
+    // One wheel can already be in the opening while the other is still outside.
+    actor?.place(track, dt, ot.halfAt(pose.s), inTube || ot.inTube(pose.s - 1) || ot.inTube(pose.s + 1))
     if (saddle) {
       // Review tool: the eye on the saddle, looking along the route (turned by yaw/pitch from it)
       const yaw = ((saddle[0] || 0) * Math.PI) / 180
@@ -1820,6 +1830,20 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       scapeAt: (at?: number) => scape.at(at ?? pose.s),
       scapeStats: () => scape.stats(),
       riderS: () => pose.s,
+      rideFrame: () => {
+        const i = ot.matcher.indexAt(pose.s)
+        const { samples, wayId, dir } = ot.matcher
+        const eye = camera.position
+        const forward = camera.getWorldDirection(new THREE.Vector3())
+        return {
+          station: pose.s, wayId: wayId[i], direction: dir[i], cells: [...liveGroups.keys()],
+          gpx: [samples.x[i], samples.z[i]], centre: [ot.track.x[i], ot.track.z[i]],
+          rider: actorGroup.position.toArray(), eye: eye.toArray(),
+          pitch: Math.asin(THREE.MathUtils.clamp(forward.y, -1, 1)) * 180 / Math.PI,
+          terrain: groundQ.drawnAt(eye.x, eye.z), dem: groundQ.demAt(eye.x, eye.z),
+          inTube: ot.inTube(pose.s), rig: actor?.cameraProbe?.(),
+        }
+      },
       far: () => far.stats(),
       ground: () => groundInfo(),
       groundMean: () => groundMean(),
@@ -1847,7 +1871,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       // DEM under the GPX sample, 1 = on a road height, the matched way's class and id
       elevTrack: () => {
         const t = ot.track
-        const raw = resampleRoute(first.poly.px, first.poly.pz, first.poly.ps)
+        const raw = resampleRoute(first.poly.px, first.poly.pz, first.poly.ps, opts.routeSampleM)
         const o: Array<[number, number, number, number, number, string, number]> = []
         for (let i = 0; i < t.n && i < raw.n; i++) {
           if (!groundQ.cellAt(raw.x[i], raw.z[i])?.dem) continue
@@ -1860,7 +1884,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       // drawn, onRoad, the match distance, the surface id the ridden road is drawn with (the way's, else the route road's), x, z
       riderWays: () => {
         const t = ot.track
-        const raw = resampleRoute(first.poly.px, first.poly.pz, first.poly.ps)
+        const raw = resampleRoute(first.poly.px, first.poly.pz, first.poly.ps, opts.routeSampleM)
         const o: Array<[number, number, string, string, string, number, number, number, number, number, number, number, string, string]> = []
         for (let i = 0; i < t.n && i < raw.n; i++) {
           if (!groundQ.cellAt(raw.x[i], raw.z[i])?.dem) continue
@@ -2258,10 +2282,28 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   const loading = (): WorldLoading => {
     const c = cells.stats()
     const f = far.statsNow()
-    return { cellsLive: c.live, cellsBuilding: c.building, tilesPending: store.pendingTiles() + (liveFallback && liveFallback !== store ? liveFallback.pendingTiles() : 0), farBuilding: f.building, horizon: f.horizon, shaders: shaderWarm?.pending ?? 0 }
+    const around = neighbours(cellOf(actorGroup.position.x, actorGroup.position.z, proj), 1)
+    const core = { total: around.length, ready: 0, missing: 0, lakeMeshes: 0 }
+    for (const cell of around) {
+      const key = cellKey(cell)
+      const g = liveGroups.get(key)
+      if (!g || g.ring !== 0) continue
+      const data = live.get(key)
+      const [x, z] = cellCentre(cell, proj)
+      if (!data?.mvtOk || !Number.isFinite(data.dem.tryDemAt(x, z))) {
+        core.missing++
+        continue
+      }
+      const u = g.group.userData
+      const water = u.cellWater as CellWater | undefined
+      if (u.waterMesh?.visible && water?.bodies.some(body => !body.sea)) core.lakeMeshes++
+      core.ready++
+    }
+    return { core, cellsLive: c.live, cellsBuilding: c.building, tilesPending: store.pendingTiles() + (liveFallback && liveFallback !== store ? liveFallback.pendingTiles() : 0), farBuilding: f.building, horizon: f.horizon, shaders: shaderWarm?.pending ?? 0 }
   }
   const holdLoad = (ms: number) => {
     engineStream.holdLoadMs = ms
   }
-  return { handle, loading, holdLoad }
+  const nearLake = () => builder.water.registry.nearLake(actorGroup.position.x, actorGroup.position.z)
+  return { handle, loading, holdLoad, nearLake }
 }

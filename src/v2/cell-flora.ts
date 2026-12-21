@@ -11,6 +11,7 @@
 // woods. Each site is `full` (a real instanced tree) or a card (an impostor, 2 triangles) by distance to a road,
 // under a cap per cell, so the triangle budget is a number and not a hope.
 import { canopyScale, CONE_CROWNS, SPECIES, forestMix, pickSpecies, scrubMix, treeRows, type LeafType, type Species, type TreeRegion } from '../shared/trees'
+import type { Rect } from '../shared/buildings'
 import { STRIP_HALF_M } from './cell-terrain'
 import { RIVER_MARGIN_M, type WaterProbe } from './cell-placement'
 import { SHORE_EASE_M } from './water-carve'
@@ -218,7 +219,7 @@ export interface FloraOptions {
   now?: () => number
   /**
    * J13b: verge trees along the rider's road first, ahead of every other full tree: the stretches of the lines within
-   * `maxM` of the route get a tree every `spacingM` (alternating sides, some skipped), up to `cap` of the full trees
+   * `maxM` of the route try a tree roughly every `spacingM` with gaps between groups, up to `cap` of the full trees
    */
   route?: { dist: (x: number, z: number) => number; maxM: number; spacingM: number; cap: number }
   /**
@@ -232,6 +233,10 @@ export interface FloraOptions {
    * to FOREST_CARD_M, a card standing as near as FOREST_CARD_MIN_ROAD_M to a road, so the trunks close ranks and the canopy closes behind them
    */
   forest?: { dist: (x: number, z: number) => number; full: number; cards: number }
+  /** Small gardens by standing houses. Only the inner ring has footprint clearance. */
+  gardens?: { houses: readonly { rect: Rect }[]; cap: number }
+  /** Coherent meadow patches shared with terrain paint. Only detailed cells have full clearance data. */
+  hillside?: (x: number, z: number) => number
   /** F3: open-ground trees stand in groves (default on); false = today's lone trees (?w3dgroves=off) */
   groves?: boolean
 }
@@ -300,6 +305,7 @@ const VERGE_LINE_M = 1900
 const MIN_NY = 0.78
 
 export interface FloraStats {
+  gardens?: number
   /** F3: groves laid on open ground */
   groves?: number
   full: number
@@ -411,8 +417,8 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
       const n = Math.min(ln.sx.length, ln.sz.length)
       if (n < 2) continue
       const half = STRIP_HALF_M[ln.cls]
-      let acc = 6 + (ln.id % 5) * 4
-      let k = ln.id & 1
+      const phase = 6 + Math.abs(ln.id % 5) * 4
+      let acc = phase
       for (let i = 1; i < n; i++) {
         const ax = ln.sx[i - 1]
         const az = ln.sz[i - 1]
@@ -421,21 +427,25 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
         const seg = Math.hypot(dx, dz)
         if (seg < 1e-6) continue
         if (ln.kind[i] !== 'ground' || ln.kind[i - 1] !== 'ground') {
-          acc -= seg
+          acc = phase
           continue
         }
         while (acc < seg) {
           const t = acc / seg
-          acc += route.spacingM
           const qx = ax + dx * t
           const qz = az + dz * t
-          const h = hash01(ln.id * 97 + (qx | 0), (qz | 0) + 0.31)
-          if (h > ROUTE_KEEP || !inside(qx, qz)) continue
+          // Keep the walk independent of cell bounds and placement rejections. Loose
+          // groups and clearings replace the regular avenue along a dense ride.
+          acc += route.spacingM * (0.72 + 0.6 * hash01(qx + 17, qz))
+          if (!inside(qx, qz)) continue
+          const grove = hash01(Math.floor(qx / 39), Math.floor(qz / 39) + 0.5)
+          const keep = route.spacingM < 10 && grove < 0.29 ? 0.22 : ROUTE_KEEP
+          if (hash01(qx, qz + 11) > keep) continue
+          const h = hash01(qx + 3, qz - 7)
           const d = route.dist(qx, qz)
           if (d > route.maxM) continue
-          // Alternating sides
           // The order: 15 m bands off the route, shuffled inside a band so a cap cut thins the whole road evenly, not its far end
-          spots.push({ x: qx, z: qz, ux: dx / seg, uz: dz / seg, half, h, side: (k++ & 1) === 0 ? 1 : -1, d: Math.floor(d / 15) + hash01(qx * 0.37, qz * 0.71) })
+          spots.push({ x: qx, z: qz, ux: dx / seg, uz: dz / seg, half, h, side: hash01(qz, qx) < 0.5 ? 1 : -1, d: Math.floor(d / 15) + hash01(qx * 0.37, qz * 0.71) })
         }
         acc -= seg
         yield* slice()
@@ -447,8 +457,9 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
       yield* slice()
       const { h } = q
       const sp = pickSpecies(p.region(q.x, q.z), p.groundY(q.x, q.z), h, 'roadside')
-      const sc = 0.85 + h * 0.5
-      const off = q.half + SPECIES[sp].crownR * sc + 0.8 + h * 3
+      const sc = 0.72 + hash01(q.z + 31, q.x) * 0.56
+      const setback = hash01(q.x, q.z - 13)
+      const off = q.half + SPECIES[sp].crownR * sc + 0.8 + setback * setback * 12
       // Its side first, the other when that one is a house, a side road or a wall; each side tries further out when the first spot is
       // on a sidewalk, a cycleway or the other carriageway of a boulevard (J13b pass 2: Paris km 0.7 lost every tree to 'road')
       let placedHere = false
@@ -472,7 +483,7 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
             continue
           }
           if (!standOk(p, x, y, z, sp, sc, rr)) continue
-          routeW += add(x, y, z, sp, sc, h * 6.28, hash01(x, z), true)
+          routeW += add(x, y, z, sp, sc, hash01(z, x) * 6.28, hash01(x, z), true)
           stats.route++
           placedHere = true
           break
@@ -495,7 +506,8 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
       const n = Math.min(ln.sx.length, ln.sz.length)
       if (n < 2) continue
       const half = STRIP_HALF_M[ln.cls]
-      let acc = (ln.id % 5) * 1.7
+      const phase = Math.abs(ln.id % 5) * 1.7
+      let acc = phase
       for (let i = 1; i < n; i++) {
         const ax = ln.sx[i - 1]
         const az = ln.sz[i - 1]
@@ -504,7 +516,7 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
         const seg = Math.hypot(dx, dz)
         if (seg < 1e-6) continue
         if (ln.kind[i] !== 'ground' || ln.kind[i - 1] !== 'ground') {
-          acc -= seg
+          acc = phase
           continue
         }
         const ux = dx / seg
@@ -617,7 +629,8 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
       const n = Math.min(ln.sx.length, ln.sz.length)
       if (n < 2) continue
       const half = STRIP_HALF_M[ln.cls]
-      let acc = 12 + (ln.id % 7) * 5
+      const phase = 12 + Math.abs(ln.id % 7) * 5
+      let acc = phase
       for (let i = 1; i < n && stats.verge < vergeCap && fullW < o.fullCap; i++) {
         const ax = ln.sx[i - 1]
         const az = ln.sz[i - 1]
@@ -626,7 +639,7 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
         const seg = Math.hypot(dx, dz)
         if (seg < 1e-6) continue
         if (ln.kind[i] === 'bridge' || ln.kind[i] === 'tunnel' || ln.kind[i - 1] === 'bridge' || ln.kind[i - 1] === 'tunnel') {
-          acc -= seg
+          acc = phase
           continue
         }
         while (acc < seg) {
@@ -714,6 +727,105 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
   const groves = o.groves !== false
   const gr = rng((o.seed ^ 0x9e3779b1) >>> 0)
   let groveId = 0
+  // Most homes away from the route see no verge trees. Try an occasional
+  // shade tree beside a small plot, leaving the middle of each face open.
+  // Never spend the route or woodland reservation on a garden.
+  if (groves && o.gardens && p.blocked && o.density > 0) {
+    const roll = rng(o.seed ^ 0x21c53a)
+    stats.gardens = 0
+    const nearby: Array<[number, number]> = []
+    for (const { rect: r } of o.gardens.houses) {
+      if (stats.gardens >= o.gardens.cap || (fullW >= o.fullCap && stats.cards >= o.cardCap)) break
+      if (r.w > 24 || r.w < 6 || r.d < 5 || roll() > .78) continue
+      yield* slice()
+      const start = Math.floor(roll() * 4)
+      for (let k = 0; k < 4; k++) {
+        const corner = (start + k) % 4
+        const u = (corner & 1 ? 1 : -1) * (r.w * .5 + 2.5 + roll() * 5)
+        const v = (corner & 2 ? 1 : -1) * (r.d * .5 + 2 + roll() * 4)
+        const x = r.cx + r.ux * u - r.uz * v
+        const z = r.cz + r.uz * u + r.ux * v
+        stats.tries++
+        if (!inside(x, z) || thinned(x, z)) continue
+        const { osm, wc } = cover(x, z)
+        if (osm !== OSM_RESIDENTIAL && osm !== OSM_GRASS) continue
+        if (wc !== 0 && wc !== WC.grass && wc !== WC.tree && wc !== WC.shrub) continue
+        const rd = p.roadDist(x, z)
+        if (rd < 6 || nearby.some(([a, b]) => (x - a) ** 2 + (z - b) ** 2 < 64)) continue
+        const y = p.groundY(x, z)
+        if (!Number.isFinite(y) || y > VERGE_LINE_M || !slopeOk(p, x, z)) continue
+        const sp = pickSpecies(p.region(x, z), y, roll(), 'roadside', p.leafAt(x, z) || undefined)
+        const scale = .58 + roll() * .34
+        const full = rd < FOREST_CARD_MIN_ROAD_M || (route ? route.dist(x, z) < 55 : rd < CARD_MIN_ROAD_M)
+        if (full ? fullW + (o.weight?.(sp) ?? 1) > o.fullCap : stats.cards >= o.cardCap) continue
+        if (p.blocked(x, z, SPECIES[sp].crownR * scale * 2) || !standOk(p, x, y, z, sp, scale, rej, !full)) continue
+        add(x, y, z, sp, scale, roll() * 6.28, roll(), full)
+        nearby.push([x, z])
+        stats.gardens++
+        break
+      }
+    }
+  }
+  // Spread some of the cell's remaining budget beyond the roadside, as in V1.
+  // Keep the existing verge and forest passes first and their random streams intact.
+  if (groves && o.hillside && o.density > 0) {
+    const roll = rng(o.seed ^ 0x6d4f32b1)
+    const fullLimit = fullW + Math.max(0, o.fullCap - fullW) * .45
+    const share = o.fullCap ? .8 : .38
+    const cardLimit = stats.cards + Math.floor(Math.max(0, o.cardCap - stats.cards) * share)
+    const attempts = Math.min(o.fullCap ? 1600 : 520, Math.round(area * Math.min(2, o.density) / 2400))
+    const natural = (x: number, z: number) => {
+      const { osm, wc, cover: kind } = cover(x, z)
+      if (osm !== OSM_GRASS && osm !== 0) return false
+      if (wc !== 0 && wc !== WC.grass && wc !== WC.shrub) return false
+      return (osm !== 0 || wc !== 0 || p.osmOk) && (kind === 'open' || kind === 'scrub')
+    }
+    for (let i = 0; i < attempts; i++) {
+      if (fullW >= fullLimit && stats.cards >= cardLimit) break
+      if (i % 12 === 0) yield* slice()
+      // Half the groups follow V1's 700 m corridor, biased to its inner slopes.
+      const anchor = i % 2 && anchors.length ? anchors[Math.floor(roll() * anchors.length)] : null
+      const radius = anchor ? 45 + roll() ** 1.6 * 655 : 0
+      const bearing = roll() * Math.PI * 2
+      const x = anchor ? anchor[0] + radius * Math.cos(bearing) : b.minX + roll() * (b.maxX - b.minX)
+      const z = anchor ? anchor[1] + radius * Math.sin(bearing) : b.minZ + roll() * (b.maxZ - b.minZ)
+      if (!inside(x, z) || !natural(x, z) || thinned(x, z)) continue
+      const d = p.roadDist(x, z)
+      if (d < 26 || (d > 700 && o.fullCap > 0)) continue
+      const patch = o.hillside(x, z)
+      const mapped = p.osmCode(x, z) || p.wcAt(x, z)
+      if (roll() > patch * (mapped ? 1 : .65)) continue
+      const reg = p.region(x, z)
+      const setting = scrubMix(reg) ? 'scrub' : 'forest'
+      const family = roll()
+      const n = 5 + Math.floor(roll() * 9)
+      const angle = roll() * Math.PI
+      const dx = Math.cos(angle)
+      const dz = Math.sin(angle)
+      let group = 0
+      for (let j = 0; j < n; j++) {
+        // Uneven lines of related trees, with lower crowns at the ends.
+        const along = (j - (n - 1) / 2) * 4.8
+        const across = (roll() - .5) * 17
+        const gx = x + dx * along - dz * across
+        const gz = z + dz * along + dx * across
+        stats.tries++
+        if (!inside(gx, gz) || !natural(gx, gz) || thinned(gx, gz)) continue
+        const rd = p.roadDist(gx, gz)
+        if (rd < CARD_MIN_ROAD_M) continue
+        const full = rd < o.nearM && fullW < fullLimit
+        if (!full && (rd < 45 || stats.cards >= cardLimit)) continue
+        const y = p.groundY(gx, gz)
+        if (y > TREE_LINE_M - roll() * ALT_JITTER || !slopeOk(p, gx, gz)) continue
+        const sp = pickSpecies(reg, y, j % 4 === 3 ? roll() : family, setting, p.leafAt(gx, gz) || undefined)
+        const sc = (.94 + roll() * .53) * (1 - Math.abs(along) * .011)
+        if (full && fullW + (o.weight?.(sp) ?? 1) > fullLimit) continue
+        if (!standOk(p, gx, y, gz, sp, sc, rej, !full)) continue
+        if (!group) stats.groves = group = ++groveId
+        add(gx, y, gz, sp, sc, roll() * 6.28, roll(), full, group)
+      }
+    }
+  }
   for (let tries = 0; tries < maxTries; tries++) {
     if (fullW >= o.fullCap && stats.cards >= o.cardCap) break
     if (tries % 24 === 0) yield* slice()

@@ -8,8 +8,6 @@
 // A build is a generator (CellStream's Slicer): wait for the cell's data, profile the roads (J4), plan the
 // terrain in the world-v2 worker (job `tri`), then heights, normals, colours, geometry and the strips in
 // pieces of at most ~6 ms. Per-cell state for the dev hooks lives in group.userData.
-import type { Track } from '../shared/route-track'
-import type { RouteIndex } from '../shared/route-index'
 import { lanesFrom } from '../v2/traffic-runs'
 import * as THREE from 'three'
 import { sampleGeometry } from './shader-warm'
@@ -33,7 +31,7 @@ import type { BuildCtx, CellBuilder } from './cell-stream'
 import type { CellData, CellDataStore } from './cell-data'
 import type { WorldV2Client } from './world-v2-client'
 import { indexGroundMesh } from './ground-heights'
-import { buildRoadMesh, createRoadMaterial } from './cell-road-mesh'
+import { buildRoadMesh, createRoadMaterial, type RideDeck } from './cell-road-mesh'
 import { appendToBuildings, buildCellBuildings, CELL_TRIS, nearBuildingsWant, createHouseMaterial, type BuildingsEnv, type BuildingsReuse, type CellBuildingsInfo } from './cell-buildings'
 import { CellClearance } from '../v2/cell-placement'
 import { TerrainSampler } from '../v2/terrain-sampler'
@@ -61,6 +59,7 @@ import { coverSplit, kitDensityOf, KIT_TRIS_PER_M } from '../v2/verge-kit'
 import { vergeOff } from './verge-kit'
 import { SKIRT_TRIS_PER_M } from '../v2/forest-skirt'
 import { grovesOff } from './groves'
+import { hillsideCards } from './hillside'
 import { linesCapFor } from '../v2/field-lines'
 import { linesOff } from './cell-lines'
 import { bankPitchFor, planBankPoints } from '../v2/cell-banks'
@@ -80,6 +79,7 @@ import { urbanGround } from './far-urban'
 import { adoptMaterial } from './v2-look'
 import { buildParcelGrid, PARCEL_STEP_M, PARCEL_STEP_R1_M, type ParcelGrid } from '../v2/field-patchwork'
 import { createParcelRaster, withParcels, type ParcelRaster } from './parcel-material'
+import { cutTubeOpenings } from './tube-opening'
 import { buildCellStructures, EMPTY_PLAN, planStructures, type CellStructuresInfo, type StructurePlan } from './cell-structures'
 import { buildCellExtras, createExtrasMats, disposeExtrasMats, extrasWant, furnitureWant, nearFeaturesWant, riderRuns, runMetres, DEFAULT_ALLOW, type CellExtrasInfo, type LateExtras, type RiderRun, type SnowHandle } from './cell-extras'
 import type { ExtrasData } from './extras-data'
@@ -301,7 +301,7 @@ export interface CellBudgetWiring {
   routeDist: (x: number, z: number, maxR: number) => number
   /** The route's own polylines inside the bounds where no drawn road carries it (J13b: verge trees follow them) */
   /** P13a: the route's track and index (the rails' level-crossing signals) */
-  route?: () => { track: Track; index: RouteIndex } | null
+  route?: () => RideDeck | null
   routeGaps?: (b: { minX: number; maxX: number; minZ: number; maxZ: number }) => Array<{ sx: number[]; sz: number[]; cls?: ProfileClass }>
 }
 
@@ -567,8 +567,13 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
           const floor = terrainFloor(plan, fitInput.lines, i)
           if (floor === Infinity) continue
           const h = net.roadAt(plan.xz[2 * i], plan.xz[2 * i + 1], 8)
-          if (!h || h.kind === 'tunnel' || h.d > (net.halfWidthAt(h.wayId, h.t) ?? STRIP_HALF_M[h.cls]) - 0.3) continue
-          const top = Math.max(h.y - CONFORM_UNDER_M, floor)
+          if (!h || h.kind === 'tunnel') continue
+          // Paths lack a shoulder. A 30 cm inset leaves a quarter of
+          // the trail exposed to the bank of an adjacent switchback.
+          const half = net.halfWidthAt(h.wayId, h.t) ?? STRIP_HALF_M[h.cls]
+          if (h.d > half + (h.cls === 'path' ? 1e-5 : -.3)) continue
+          const bed = net.trailBedAt(plan.xz[2 * i], plan.xz[2 * i + 1], h)
+          const top = Math.max(bed - CONFORM_UNDER_M, floor)
           if (position[3 * i + 1] > top) {
             position[3 * i + 1] = top
             lowered++
@@ -751,6 +756,21 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       g.addEventListener('dispose', () => tex.dispose())
       group.userData.parcels = parcelInfo
     }
+    // The drawn ground as a sampler (buildings and trees stand on it)
+    const wantBuildings = ring === 0 && opts.buildings !== false && data.mvtOk
+    const bacc = { ms: 0, max: 0, maxAt: '', by: {} as Record<string, number> }
+    let sampler: TerrainSampler | null = null
+    if (wantBuildings || treeMats) {
+      sampler = new TerrainSampler(plan.xz, (i) => shape.position[3 * i + 1], plan.tris, bounds, (x, z) => heightWithRoads(src, x, z))
+      stepLabel.now = 'buildings sampler'
+      yield* timed(sampler.index(), bacc)
+      // The route overlay rides this ground where no road is (J13): the rider never sinks into the drawn terrain
+      group.userData.sampler = sampler
+    }
+    yield
+    const drawn = sampler ? (x: number, z: number) => sampler!.heightAt(x, z) : src.dem
+    const repaintOpenings = routeDist && (yield* cutTubeOpenings(g, lines, routeDist, drawn))
+    if (morph && repaintOpenings) morph.attr = g.attributes.aMorph as THREE.BufferAttribute
     const mesh = new THREE.Mesh(g, material)
     mesh.matrixAutoUpdate = false
     mesh.userData.terrain = true
@@ -770,7 +790,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     }
     const kinds = [0, 0, 0, 0, 0, 0]
     for (let i = 0; i < n; i++) kinds[plan.kind[i]] = (kinds[plan.kind[i]] ?? 0) + 1
-    const info: CellTerrainInfo = { borderXZ: plan.xz.slice(0, plan.nBorder * 2), borderY, tris: plan.tris.length / 3, verts: n, planMs: tri.ms, kinds, probe }
+    const info: CellTerrainInfo = { borderXZ: plan.xz.slice(0, plan.nBorder * 2), borderY, tris: g.index!.count / 3, verts: g.attributes.position.count, planMs: tri.ms, kinds, probe }
     group.userData.terrain = info
     if (bankPitch > 0) {
       let bankVerts = 0
@@ -812,6 +832,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
             arr[3 * i + 1] = TMP.g
             arr[3 * i + 2] = TMP.b
           }
+          repaintOpenings?.()
           colourAttr.needsUpdate = true
           // S7b: the parcels' tones follow the season and the biome grids too
           if (parcelRaster && parcelGrid && parcels) {
@@ -882,18 +903,6 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     }
     yield
 
-    // The drawn ground as a sampler (buildings and trees stand on it)
-    const wantBuildings = ring === 0 && opts.buildings !== false && data.mvtOk
-    const bacc = { ms: 0, max: 0, maxAt: '', by: {} as Record<string, number> }
-    let sampler: TerrainSampler | null = null
-    if (wantBuildings || treeMats) {
-      sampler = new TerrainSampler(plan.xz, (i) => shape.position[3 * i + 1], plan.tris, bounds, (x, z) => heightWithRoads(src, x, z))
-      stepLabel.now = 'buildings sampler'
-      yield* timed(sampler.index(), bacc)
-      // The route overlay rides this ground where no road is (J13): the rider never sinks into the drawn terrain
-      group.userData.sampler = sampler
-    }
-    yield
     // On stacked hairpins it is impossible to lift a single height field
     // under both roads. Tie the upper edge to the bank where there is
     // enough lateral room, keeping the lower carriageway clear.
@@ -908,7 +917,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     if (ring === 0 && lines.length) {
       // GP3: on a morphing cell the roads ride the terrain's ease (their offsets are read off the drawn terrain's sampler, below)
       const follow = !!morph && ((opts.buildings !== false && data.mvtOk) || !!treeMats)
-      const roads = yield* buildRoadMesh(lines, bounds, follow ? morphRoadMaterial() : shared.road, farWays, toe)
+      const roads = yield* buildRoadMesh(lines, bounds, follow ? morphRoadMaterial() : shared.road, farWays, toe, opts.budget?.route?.())
       if (roads) {
         group.add(roads)
         yield* indexGroundMesh(mesh)
@@ -934,6 +943,11 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     let coverAsk = 0
     let kitAsk = 0
     let groveCap = 0
+    // Keep silhouettes in the high-detail ring even when route trees consume
+    // the whole flexible tree allocation. Price the four-triangle worst case.
+    const hillCards = ring === 0 && treeMats && data.mvtOk && !grovesOff()
+      ? hillsideCards(geometry.treeDensity)
+      : 0
     let flowerAsk0 = 0
     let coverShare: { open: number; kit: number } | null = null
     let routeGaps: Array<{ sx: number[]; sz: number[]; cls?: ProfileClass }> = []
@@ -983,7 +997,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       if (lifeMat && lines.length && geometry.lifeDensity > 0) {
         groveCap = Math.round(Math.min(1.4, geometry.lifeDensity) * (runs?.length ? 112 : 24))
       }
-      const fixed = groveCap * 32 + terrainTris + (group.userData.roads ? meshTris(group.userData.roads as THREE.Mesh) : 0) + ((group.userData.water as CellWaterInfo | undefined)?.tris ?? 0) + structPlan.want + lineEst
+      const fixed = hillCards * 4 + groveCap * 32 + terrainTris + (group.userData.roads ? meshTris(group.userData.roads as THREE.Mesh) : 0) + ((group.userData.water as CellWaterInfo | undefined)?.tris ?? 0) + structPlan.want + lineEst
       const d = geometry.treeDensity
       const footprints = data.mvtOk ? data.mvt.buildings.length : 0
       bplan = opts.budget.ledger.plan(cellKey(cell), {
@@ -1043,7 +1057,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     // Trees (R0: full instanced trees near the roads and cards beyond; R1: cards), by landcover, clear of roads, houses and water
     if (treeMats && sampler) {
       const vacc = { ms: 0, max: 0, maxAt: '', by: {} as Record<string, number> }
-      vegetation = yield* timed(buildCellVegetation({ data, cell, ring, ctx, lines, field, sampler, water: cw ? registry : null, reuse, mats: treeMats, geometry, allow: bplan?.mix.trees, ground,
+      vegetation = yield* timed(buildCellVegetation({ data, cell, ring, ctx, lines, field, sampler, water: cw ? registry : null, reuse, mats: treeMats, geometry, allow: bplan?.mix.trees, hillCards, ground,
         route: ring === 0 && opts.budget?.routeDist && nearTrees > 0
           ? { dist: opts.budget.routeDist, full: bplan ? Math.min(nearTrees, Math.floor(bplan.near.trees / FULL_TREE_TRIS)) : nearTrees, wood, gaps: routeGaps }
           : undefined,
@@ -1118,7 +1132,6 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
 
     // Structures (R0): deck, parapets and piers under the bridges, the dark tube round the rider's tunnels; one merged mesh
     if (ring === 0 && structPlan.items.length) {
-      const drawn = sampler ? (x: number, z: number) => sampler!.heightAt(x, z) : src.dem
       let structCc = reuse?.cc ?? null
       if (!structCc && structPlan.items.some((it) => it.kind === 'bridge')) {
         const grow = 30

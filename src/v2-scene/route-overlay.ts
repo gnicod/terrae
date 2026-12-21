@@ -12,11 +12,9 @@ import * as THREE from 'three'
 import type { Track } from '../shared/route-track'
 import { COURSE_EDGE } from '../shared-scene/road-mesh'
 import { COURSE_MAGENTA } from '../shared-scene/gouache'
-import { STRIP_HALF_M } from '../v2/cell-terrain'
-import type { ProfileClass } from '../v2/road-profile'
 import type { OverlayTrack } from '../v2/overlay-track'
 import { bendReach } from '../shared/road-bend'
-import { drapeY, offRoadRuns, routeRoadGeometry, routeRoadHalf } from '../v2/route-road'
+import { ROUTE_ROAD_CROWN_Y, drapeY, offRoadRuns, routeRoadGeometry } from '../v2/route-road'
 import { breakAtJoin, edgeAt, edgePieces } from '../v2/route-edge'
 import { ASPHALT } from '../shared/roads'
 import { SURFACE_ID } from '../shared/surface'
@@ -55,6 +53,7 @@ export class RouteOverlay {
   /** Increments with each route change (swap) */
   version = 0
   private ot: OverlayTrack
+  private readonly guide: THREE.Mesh
   private line: THREE.Mesh
   private readonly mat: THREE.MeshBasicMaterial
   /** The route road over stretches the network has no road for (J10b) */
@@ -74,6 +73,7 @@ export class RouteOverlay {
   /** Set by the world: the planner's surface look id at metres along the route */
   surfaceIdAt: (s: number) => number = () => SURFACE_ID.asphalt
   /** Set by the world: the drawn ground at a point (NaN unknown); the route road and its course line lie on it off the network (J13b) */
+  roadY?: (x: number, z: number, expected: number) => number
   groundAt: ((x: number, z: number) => number) | null = null
 
   private readonly courseArches: boolean
@@ -85,6 +85,11 @@ export class RouteOverlay {
     this.line = new THREE.Mesh(new THREE.BufferGeometry(), this.mat)
     this.line.renderOrder = 2
     this.line.frustumCulled = false
+    this.guide = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
+      color: 0xc04967, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
+    }))
+    this.guide.name = 'route-guide'
+    this.guide.renderOrder = 3
     this.line.name = 'route-edge'
     this.group.name = 'route-overlay'
     this.roadMat = createRoadMaterial()
@@ -97,7 +102,7 @@ export class RouteOverlay {
     this.roadMesh.frustumCulled = false
     this.roadMesh.name = 'route-road'
     this.roadMesh.userData.road = true
-    this.group.add(this.roadMesh, this.line, this.signs)
+    this.group.add(this.roadMesh, this.line, this.guide, this.signs)
     this.start = arch(COURSE_MAGENTA, new THREE.Color('#ffffff'))
     this.finish = arch(new THREE.Color('#ffffff'), new THREE.Color('#15151a'))
     this.group.add(this.start, this.finish)
@@ -181,6 +186,8 @@ export class RouteOverlay {
     this.cutTo = Math.max(t.s[b] ?? 0, riderS + AHEAD_M)
     const count = b - a + 1
     this.line.geometry.dispose()
+    this.guide.geometry.dispose()
+    this.guide.geometry = new THREE.BufferGeometry()
     this.cutRoad(a, b)
     if (count < 2) {
       this.line.geometry = new THREE.BufferGeometry()
@@ -204,6 +211,7 @@ export class RouteOverlay {
     const pos: number[] = []
     const idx: number[] = []
     let rows = 0
+    let closeToRider = false
     let prevRow = -1
     let prevBroken = true
     const dirAt = (i: number): [number, number] => {
@@ -219,9 +227,7 @@ export class RouteOverlay {
     const halfAt = (i: number): { h: number; off: boolean } => {
       // Off the drawn network the line edges the route road (J13b: it hung at a matched way's width beside the narrow path, in the air)
       const off = !this.ot.drawn[i]
-      const way = m.wayId[i]
-      const cls = !off && way ? this.classOf(way) : null
-      const h = off ? (this.roadsHeld(t.x[i], t.z[i]) ? routeRoadHalf(t.s, this.ot.drawn, this.ot.onRoad, i) : GAP_HALF_M) : cls ? STRIP_HALF_M[cls] : GAP_HALF_M
+      const h = off && !this.roadsHeld(t.x[i], t.z[i]) ? GAP_HALF_M : this.ot.halfAt(t.s[i])
       return { h, off }
     }
     const pushRow = (x: number, y: number, z: number, tx: number, tz: number, h: number, off: boolean): number => {
@@ -233,7 +239,12 @@ export class RouteOverlay {
       for (const o of [-o2, -o1, o1, o2]) {
         const vx = x + nx * o
         const vz = z + nz * o
-        pos.push(vx, (off ? drapeY(this.groundAt, x, y, z, vx, vz) : y) + LINE_Y, vz)
+        let line = (off ? drapeY(this.groundAt, x, y, z, vx, vz) : y) + LINE_Y
+        if (closeToRider && !off && this.roadY) {
+          const deck = this.roadY(vx, vz, y + .05)
+          if (Number.isFinite(deck)) line = deck + .04
+        }
+        pos.push(vx, line, vz)
       }
       return rows++
     }
@@ -242,26 +253,59 @@ export class RouteOverlay {
       idx.push(p * 4, p * 4 + 1, c * 4, p * 4 + 1, c * 4 + 1, c * 4)
       idx.push(p * 4 + 2, p * 4 + 3, c * 4 + 2, p * 4 + 3, c * 4 + 3, c * 4 + 2)
     }
+    // Shoulders open at junctions. Keep the centre guide continuous through the turn.
+    const guide: number[] = []
+    const triangles: number[] = []
+    const guideRow = (x: number, y: number, z: number, tx: number, tz: number, off: boolean) => {
+      const n = guide.length / 3
+      const crown = y + ROUTE_ROAD_CROWN_Y
+      const deck = closeToRider && !off ? this.roadY?.(x, z, crown) : undefined
+      const base = deck !== undefined && Number.isFinite(deck) ? deck
+        : off ? drapeY(this.groundAt, x, y, z, x, z) + ROUTE_ROAD_CROWN_Y : crown
+      for (const o of [-0.062, 0.062]) guide.push(x - tz * o, base + 0.04, z + tx * o)
+      if (n) triangles.push(n - 2, n - 1, n, n - 1, n + 1, n)
+    }
+    // Round only the painted guide inside a mapped junction. Limit the
+    // inset to half a metre and sample the deck at the shifted position.
+    const inset = (i: number) => {
+      const x = t.x[i], z = t.z[i]
+      if (!brk[i - a] || i <= 0 || i >= t.n - 1 ||
+          !this.ot.drawn[i - 1] || !this.ot.drawn[i] || !this.ot.drawn[i + 1]) return { x, z }
+      const dx = t.x[i - 1] + t.x[i + 1] - 2 * x
+      const dz = t.z[i - 1] + t.z[i + 1] - 2 * z
+      const w = Math.min(0.18, 0.5 / Math.max(0.001, Math.hypot(dx, dz)))
+      return { x: x + w * dx, z: z + w * dz }
+    }
     const mid = { x: 0, z: 0, tx: 0, tz: 0 }
+    let prevGuide = inset(a)
     let prevDir: [number, number] = [1, 0]
     let prevHalf = { h: GAP_HALF_M, off: false }
     for (let k = 0; k < count; k++) {
       const i = a + k
       const dir = dirAt(i)
+      closeToRider = Math.abs(t.s[i] - riderS) < RECUT_M + 125
       const half = halfAt(i)
-      if (k > 0 && !brk[k] && !brk[k - 1]) {
-        const pieces = edgePieces(prevDir[0], prevDir[1], dir[0], dir[1])
+      const point = k ? inset(i) : prevGuide
+      if (k > 0) {
+        const paintEdges = !brk[k] && !brk[k - 1]
+        const edgeSteps = edgePieces(prevDir[0], prevDir[1], dir[0], dir[1])
+        const stride = closeToRider ? Math.ceil(4 / edgeSteps) : 1
+        const pieces = edgeSteps * stride
         for (let q = 1; q < pieces; q++) {
-          // The samples lie on the road's centre line: a Hermite through two of them with their tangents stays on it
+          // Where both edges are painted neither endpoint is inset.
           const u = q / pieces
-          edgeAt(t.x[i - 1], t.z[i - 1], prevDir[0], prevDir[1], t.x[i], t.z[i], dir[0], dir[1], u, mid)
+          edgeAt(prevGuide.x, prevGuide.z, prevDir[0], prevDir[1], point.x, point.z, dir[0], dir[1], u, mid)
           const y = t.y[i - 1] + (t.y[i] - t.y[i - 1]) * u
+          guideRow(mid.x, y, mid.z, mid.tx, mid.tz, u < 0.5 ? prevHalf.off : half.off)
+          if (!paintEdges || q % stride) continue
           const hh = prevHalf.h + (half.h - prevHalf.h) * u
           const row = pushRow(mid.x, y, mid.z, mid.tx, mid.tz, hh, u < 0.5 ? prevHalf.off : half.off)
           link(prevRow, row)
           prevRow = row
         }
       }
+      guideRow(point.x, t.y[i], point.z, dir[0], dir[1], half.off)
+      prevGuide = point
       const row = pushRow(t.x[i], t.y[i], t.z[i], dir[0], dir[1], half.h, half.off)
       if (k > 0 && !brk[k] && !brk[k - 1] && !prevBroken) link(prevRow, row)
       prevRow = row
@@ -273,6 +317,8 @@ export class RouteOverlay {
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
     g.setIndex(idx)
     this.line.geometry = g
+    this.guide.geometry.setAttribute('position', new THREE.Float32BufferAttribute(guide, 3))
+    this.guide.geometry.setIndex(triangles)
     this.lastCut = { samples: count, ms: performance.now() - t0 }
     this.onRebuild?.(this)
   }
@@ -301,9 +347,6 @@ export class RouteOverlay {
     this.roadMesh.geometry = g
     this.lastRoad = { runs: buf.runs, metres: Math.round(buf.metres), draped: buf.draped, offSamples: buf.offSamples, maxLevelLift: buf.maxLevelLift }
   }
-
-  /** Set by the world: the profile class of a way id (the overlay reads the network only through this) */
-  classOf: (wayId: number) => ProfileClass | null = () => null
 
   dispose(): void {
     this.line.geometry.dispose()

@@ -23,3 +23,16 @@ it('shares a brush atlas across cell swaps and releases it after the last materi
   b.m.dispose()
   expect(dispose).toHaveBeenCalledOnce()
 })
+
+it('reuses the filtered atlas for broken stone on mapped cuts and distant slopes', () => {
+  for (const mapped of [true, false]) {
+    const m = paintedRelief(new MeshLambertMaterial({ vertexColors: true }), mapped)
+    const shader = { ...ShaderLib.lambert, uniforms: {} } as Parameters<typeof m.onBeforeCompile>[0]
+    m.onBeforeCompile(shader, {} as WebGLRenderer)
+    expect(Object.keys(shader.uniforms)).toEqual(['reliefMarks'])
+    expect(shader.fragmentShader).toContain('flakes = micro.g')
+    expect(shader.fragmentShader).toContain('talus = max(talus, .65 * cut)')
+    expect(shader.fragmentShader).toContain('mix(dabs, base, snow)')
+    m.dispose()
+  }
+})

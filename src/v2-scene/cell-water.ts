@@ -39,6 +39,7 @@ const GROW_M = 60
 /** Extra terrain vertices along a shore: step and offsets (metres) */
 const SHORE_STEP_M = 14
 const SHORE_OFFSETS = [-6, -3, 0, 3, 6]
+const LAKE_OFFSETS = [-20, -11, -5, -2, 0, 2, 5, 11, 20]
 /** Lattice points this close to a shore / river centre line are left out */
 export const SHORE_CLEAR_M = 13
 /** The water surface grid (world snapped), metres */
@@ -602,9 +603,10 @@ export function* prepareWater(data: CellData, cell: CellId, bounds: Bounds, env:
     let len = 0
     for (const s of segs) len += Math.hypot(s.bx - s.ax, s.bz - s.az)
     // A very long shore in one cell is thinned to stay inside the vertex budget
-    const step = Math.max(SHORE_STEP_M, (len * SHORE_OFFSETS.length) / (MAX_EXTRA / 2))
+    const offsets = b.sea ? SHORE_OFFSETS : LAKE_OFFSETS
+    const step = Math.max(SHORE_STEP_M, (len * offsets.length) / (MAX_EXTRA / 2))
     for (const p of yield* shorePoints(segs, step, tick)) {
-      for (const o of SHORE_OFFSETS) extra.push(p.x + p.nx * o, p.z + p.nz * o)
+      for (const o of offsets) extra.push(p.x + p.nx * o, p.z + p.nz * o)
       if (pause(++points, 250)) yield* tick()
     }
     for (const s of segs) avoid.push(s.ax, s.az, s.bx, s.bz)
@@ -633,7 +635,7 @@ export function* prepareWater(data: CellData, cell: CellId, bounds: Bounds, env:
   if (extra.length > MAX_EXTRA * 2) extra.length = MAX_EXTRA * 2
   // Bodies: this cell's own (a piece whose OSM id another tile registered first is not stored again, and that tile's clip of it
   // may stop short of this cell) and every piece the registry knows; one body has one level, so both cells carve a border alike
-  const carveBodies = [...bodies.map((b) => ({ level: b.level, shape: b.shape })), ...others.map((q) => ({ level: q.level, shape: q.shape }))]
+  const carveBodies = [...bodies.map((b) => ({ level: b.level, shape: b.shape, sea: b.sea })), ...others.map((q) => ({ level: q.level, shape: q.shape, sea: !q.src }))]
   let seen = known
   let changed = false
   let watched: { xz: Float64Array; n: number; dem: Float32Array; carved: Float32Array } | null = null
@@ -659,7 +661,7 @@ export function* prepareWater(data: CellData, cell: CellId, bounds: Bounds, env:
       seen = sig
       if (!watched) return (changed = true)
       const now = registry.carveSourcesNear(bounds.minX, bounds.minZ, bounds.maxX, bounds.maxZ, reach)
-      const nb = [...bodies.map((b) => ({ level: b.level, shape: b.shape })), ...now.pieces.filter((q) => !q.src || !ownPieces.has(q.src)).map((q) => ({ level: q.level, shape: q.shape }))]
+      const nb = [...bodies.map((b) => ({ level: b.level, shape: b.shape, sea: b.sea })), ...now.pieces.filter((q) => !q.src || !ownPieces.has(q.src)).map((q) => ({ level: q.level, shape: q.shape, sea: !q.src }))]
       const nr = now.runs.length ? new RiverIndex(now.runs) : null
       const w = watched
       for (let i = 0; i < w.n; i++) {

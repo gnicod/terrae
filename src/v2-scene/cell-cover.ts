@@ -8,6 +8,9 @@
 // forest, residential), clear of every road (the J9 clearance index and the distance field), of houses and of water, and not on a
 // cliff; tufts scatter wider (up to 40 m) on grass only.
 import * as THREE from 'three'
+import { defaultStone, stoneExposure } from './exposed-stone'
+import { rockAt } from '../shared/rock'
+import { rockTintAt } from '../shared/rock-look'
 import { packCover, plantBuffer, type Plant as Item } from '../v2/cover-pack'
 import type { WorldV2Client } from './world-v2-client'
 import { wait, stepLabel, type Steps } from '../shared/steps'
@@ -36,6 +39,7 @@ import type { RiderRun } from './cell-extras'
 import { rasterProbe, tileAffine } from './cell-vegetation'
 
 export interface CoverMats {
+  scree: THREE.Material
   flower: THREE.Material
   tuft: THREE.Material
   /** F1: the verge kit's flat-shaded material (shared) */
@@ -50,12 +54,16 @@ export function createCoverMats(): CoverMats {
   const tuft = windy(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true }), 0.3, 'plant')
   flower.userData.shared = true
   tuft.userData.shared = true
+  const scree = new THREE.MeshLambertMaterial({ flatShading: true, side: THREE.DoubleSide })
+  scree.userData.shared = true
   const kit = createKitMat()
   return {
+    scree,
     flower,
     tuft,
     kit,
     dispose() {
+      scree.dispose()
       flower.dispose()
       tuft.dispose()
       kit.dispose()
@@ -127,7 +135,8 @@ export function coverShares(a: { data: CellData; cell: CellId; ctx: BuildCtx; ru
             open += gardenShare(wc)
             continue
           }
-          if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.wood || osm === GROUND_CODE.ice) continue
+          // Mapped rock spends the same cover grant on scree instead of flowers.
+          if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.wood || osm === GROUND_CODE.ice) continue
           if (wc === 10 || wc === 50 || wc === 80 || wc === 70) continue
           open++
         }
@@ -143,6 +152,7 @@ export interface CellCoverInfo {
   /** F1: verge kit objects laid, and the triangles of their sectors (full mesh + low twin) */
   kit: number
   kitTris: number
+  scree?: number
   /** F3: forest-skirt domes among the kit objects */
   skirt?: number
   sectors: number
@@ -207,11 +217,24 @@ export function tuftGeometry(): THREE.BufferGeometry {
   return g
 }
 
+// Three tilted faces sunk into the terrain. Shares the flower instance
+// budget, worker packing, sector culling and distance thinning.
+export function screeGeometry() {
+  const geo = new THREE.BufferGeometry()
+  const a = [-1, -.24, -.43], b = [.28, -.16, .86], c = [.94, -.26, -.5], top = [-.15, .55, .1]
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([
+    ...a, ...b, ...top, ...b, ...c, ...top, ...c, ...a, ...top,
+  ], 3))
+  geo.computeVertexNormals()
+  geo.name = 'scree'
+  return geo
+}
+
 interface Sector {
   mesh: THREE.InstancedMesh
   items: Item[]
   ranks: Float32Array
-  kind: 'flowers' | 'tufts'
+  kind: 'flowers' | 'tufts' | 'scree'
   box: [number, number, number, number]
   /** The season's share (0-1) */
   share: number
@@ -272,6 +295,14 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
   const steep = (x: number, z: number) => Math.hypot(groundY(x + 1.5, z) - groundY(x - 1.5, z), groundY(x, z + 1.5) - groundY(x, z - 1.5)) / 3 > 0.7
 
   const rnd = rng(Math.imul(cell.x, 2654435761) ^ Math.imul(cell.y, 40503) ^ 0x2c6b)
+  const scree: Item[] = []
+  const exposed = (x: number, z: number) => {
+    if (legacy || !a.ground) return false
+    const code = osmCode(x, z), wc = wcAt(x, z)
+    const y = groundY(x, z)
+    if (!Number.isFinite(y) || (code !== GROUND_CODE.rock && wc !== 60 && y < 1600)) return false
+    return stoneExposure(code, wc, y, 1, ...ctx.proj.toLngLat(x, z)) > .5
+  }
   const flowers: Item[] = []
   const tufts: Item[] = []
   let mark = performance.now()
@@ -297,9 +328,9 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
   for (const run of runs) {
     const L = run.track.total
     // Each run takes its share of the cap by length; clusters that land on forest, rock or a cliff are tried again (3x the count)
-    const fRun = flowers.length + Math.round(L * fPerM)
+    const fRun = Math.min(caps.flowers, flowers.length + scree.length + Math.round(L * fPerM))
     const nClusters = Math.ceil((L * fPerM) / CLUSTER_MEAN) * 3
-    for (let n = 0; n < nClusters && flowers.length < Math.min(fRun, caps.flowers); n++) {
+    for (let n = 0; n < nClusters && flowers.length + scree.length < fRun; n++) {
       yield* slice()
       const s = rnd() * L
       const side = rnd() < 0.5 ? -1 : 1
@@ -309,18 +340,29 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       const [tx, tz] = tangentAt(run.track, s)
       const cx = p.x - tz * off * side
       const cz = p.z + tx * off * side
-      if (!owns(cx, cz) || !groundOk(cx, cz, false) || steep(cx, cz)) continue
+      if (!owns(cx, cz)) continue
+      if (exposed(cx, cz)) {
+        for (let j = 0; j < 9 && flowers.length + scree.length < fRun; j++) {
+          const x = cx + (rnd() - .5) * 4, z = cz + (rnd() - .5) * 4
+          const size = .05 + .36 * Math.pow(rnd(), 2.8)
+          const y = clear(x, z, .92 + size, size)
+          if (y === null || !exposed(x, z)) continue
+          scree.push({ x, y, z, yaw: rnd() * 6.28, s: size, k: rnd(), rank: rnd() })
+        }
+        continue
+      }
+      if (!groundOk(cx, cz, false) || steep(cx, cz)) continue
       const garden = osmCode(cx, cz) === GROUND_CODE.residential
       if (garden && (off < run.half + 2.4 || rnd() > 0.35)) continue
       const k1 = rnd()
       const k2 = rnd()
       const nC = 5 + Math.floor(rnd() * 5)
-      for (let q = 0; q < nC && flowers.length < Math.min(fRun, caps.flowers); q++) {
+      for (let q = 0; q < nC && flowers.length + scree.length < fRun; q++) {
         // Narrow tended beds follow the roadside, wild flowers spread freely.
         const u = (rnd() - 0.5) * 3, v = (rnd() - 0.5) * (garden ? 0.8 : 3)
         const x = cx + (garden ? tx * u - tz * v : u)
         const z = cz + (garden ? tz * u + tx * v : v)
-        if (!groundOk(x, z, false)) continue
+        if (!groundOk(x, z, false) || exposed(x, z)) continue
         const y = clear(x, z, 1.2, 0.3)
         if (y === null) continue
         const sc = garden ? 0.62 + rnd() * 0.3 : 0.68 + rnd() * 0.6
@@ -337,13 +379,14 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       const [tx, tz] = tangentAt(run.track, s)
       const x = p.x - tz * off * side
       const z = p.z + tx * off * side
-      if (!owns(x, z) || !groundOk(x, z, true)) continue
+      if (!owns(x, z) || !groundOk(x, z, true) || exposed(x, z)) continue
       const y = clear(x, z, 1.0, 0.4)
       if (y === null) continue
       const sc = 1 + rnd() * 1.1
       tufts.push({ x, y: y - 0.02, z, yaw: rnd() * 6.28, s: sc, k: rnd(), rank: hash01(x * 12.9898, z * 78.233) })
     }
   }
+  info.scree = scree.length
   info.flowers = flowers.length
   info.tufts = tufts.length
 
@@ -367,7 +410,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
               return osm === GROUND_CODE.wood || (osm === 0 && wcAt(x, z) === 10)
             },
             open: (x, z) => {
-              if (!offHouse(x, z, 3)) return false
+              if (!offHouse(x, z, 3) || exposed(x, z)) return false
               const osm = osmCode(x, z)
               const g = kitGroundOf(osm, osm === 0 || osm === GROUND_CODE.residential ? wcAt(x, z) : 0, KIT_CODES)
               return g !== null && g !== KIT_MULT.built
@@ -393,6 +436,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
         ground: (x, z) => {
           const osm = osmCode(x, z)
           // Within 3 m of a house footprint it is garden wall and paving: the timid residential row
+          if (exposed(x, z)) return null
           if (!offHouse(x, z, 3)) return KIT_MULT.built
           return kitGroundOf(osm, osm === 0 || osm === GROUND_CODE.residential ? wcAt(x, z) : 0, KIT_CODES)
         },
@@ -421,7 +465,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
   const tuftGeo = tuftGeometry()
   flowerGeo.name = 'flowers'
   tuftGeo.name = 'plants'
-  function* lay(items: Item[], kind: 'flowers' | 'tufts', size: number, geo: THREE.BufferGeometry, mat: THREE.Material, perTris: number): Steps<void> {
+  function* lay(items: Item[], kind: Sector['kind'], size: number, geo: THREE.BufferGeometry, mat: THREE.Material, perTris: number): Steps<void> {
     if (!items.length) return
     stepLabel.now = 'cover dispatch'
     const job = items.length >= 128 ? a.worker?.cover?.(items, size) : null
@@ -468,11 +512,12 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
       info.tris += list.length * perTris
     }
   }
+  if (scree.length) yield* lay(scree, 'scree', FLOWER_SECTOR_M, screeGeometry(), a.mats.scree, 3)
   yield* lay(flowers, 'flowers', FLOWER_SECTOR_M, flowerGeo, a.mats.flower, 4)
   yield
   yield* lay(tufts, 'tufts', TUFT_SECTOR_M, tuftGeo, a.mats.tuft, 5)
   info.laid = Math.round(info.tris)
-  info.tris = coverPriced(flowers.length, tufts.length, runM, info.kitTris)
+  info.tris = coverPriced(flowers.length + scree.length, tufts.length, runM, info.kitTris)
   info.sectors = sectors.length + (kit ? kit.sectors.length : 0)
   info.calls = info.sectors
   info.ms = performance.now() - t00
@@ -485,13 +530,21 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
     const bm = legacy ? null : look.mixAt(sec.cx, sec.cz)
     const none = !!bm && NO_COVER_BIOMES.has(bm.a) && bm.t < 0.5
     const heads = bm && bm.a !== 'temperate' ? flowerHeads(bm.a) : null
-    sec.share = none ? 0 : Math.max(0, Math.min(1, sec.kind === 'flowers' ? mid.flowers.density : (mid.tuftShare ?? 1)))
+    sec.share = sec.kind === 'scree' ? 1 : none ? 0 : Math.max(0, Math.min(1, sec.kind === 'flowers' ? mid.flowers.density : (mid.tuftShare ?? 1)))
     const mesh = sec.mesh
     for (let i = 0; i < sec.items.length; i++) {
       if (i && i % 32 === 0) yield* slice()
       const it = sec.items[i]
       const lk = look.lookAt(it.x, it.z)
-      if (sec.kind === 'flowers') {
+      if (sec.kind === 'scree') {
+        const [lng, lat] = ctx.proj.toLngLat(it.x, it.z)
+        const tint = rockTintAt(lng, lat, it.y, rockAt(lng, lat))
+        if (tint) C.set(tint.scree)
+        else C.copy(look.groundLookAt(it.x, it.z).rock ?? defaultStone)
+        C.multiplyScalar(.32 + it.k * .5)
+        const snowLine = look.snowLineAt(it.x, it.z, 0)
+        C.lerp(WHITE, THREE.MathUtils.smoothstep(it.y, snowLine - 40, snowLine + 60) * .74)
+      } else if (sec.kind === 'flowers') {
         if (legacy) C.set(pickOf(lk.flowers.species, it.k))
         // Keep a little cream in the seasonal colours outside the regional palettes.
         else if (heads) C.set(heads[Math.min(heads.length - 1, Math.floor(it.k * heads.length))])
@@ -510,7 +563,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
   let camZ = Infinity
   const apply = (sec: Sector): number => {
     const d = boxDist(sec.box[0], sec.box[1], sec.box[2], sec.box[3], camX, camZ)
-    const n = countFor(sec.ranks, sec.share * (sec.kind === 'flowers' ? flowerReach(d) : tuftReach(d)))
+    const n = countFor(sec.ranks, sec.share * (sec.kind === 'tufts' ? tuftReach(d) : flowerReach(d)))
     sec.mesh.count = n
     sec.mesh.visible = n > 0
     return n

@@ -71,10 +71,18 @@ export type DetailGeometry = Pick<DetailLevel, 'terrainDensity' | 'treeDensity' 
  */
 const BASE_EXTRAS = { grassDensity: 0, rocks: false, strata: false, houseFrames: false, hiPolyRiders: false }
 /** F1: rock outcrops laid per R0 cell: Epic 160 (half v1's 320: a phone tier), High and Ultra 40 (the ledger does not price rocks: 120 drew +24k on Alpe km 9 at High), Low and Medium none */
-export const rockCapFor = (g: Pick<DetailGeometry, 'rocks' | 'strata'>): number => (!g.rocks ? 0 : g.strata ? 160 : 40)
+export const rockCapFor = (g: Pick<DetailGeometry, 'rocks' | 'strata'> & { terrainDensity?: number }): number => {
+  if (!g.rocks) return 0
+  if (g.strata) return 160
+  if (g.terrainDensity !== undefined) {
+    if (g.terrainDensity <= 1.05) return 18
+    if (g.terrainDensity <= 1.45) return 32
+  }
+  return 48
+}
 export const GEOMETRY: Record<DetailTier, DetailGeometry> = {
-  low: { terrainDensity: 1, treeDensity: 1, houseDensity: 1, flowerDensity: 1, lifeDensity: 1, drawDistance: 1, ...BASE_EXTRAS },
-  medium: { terrainDensity: 1.3, treeDensity: 1.3, houseDensity: 1.3, flowerDensity: 1.3, lifeDensity: 1.3, drawDistance: 1.15, ...BASE_EXTRAS },
+  low: { terrainDensity: 1, treeDensity: 1, houseDensity: 1, flowerDensity: 1, lifeDensity: 1, drawDistance: 1, ...BASE_EXTRAS, rocks: true },
+  medium: { terrainDensity: 1.3, treeDensity: 1.3, houseDensity: 1.3, flowerDensity: 1.3, lifeDensity: 1.3, drawDistance: 1.15, ...BASE_EXTRAS, rocks: true },
   // F1: High shows the rock outcrops too (rockCap per cell, see below); the kit of the verge is on from High up
   high: { terrainDensity: 1.8, treeDensity: 1.8, houseDensity: 1.8, flowerDensity: 1.8, lifeDensity: 1.6, drawDistance: 1.3, ...BASE_EXTRAS, rocks: true },
   ultra: { terrainDensity: 2.5, treeDensity: 2.5, houseDensity: 2.5, flowerDensity: 2.5, lifeDensity: 2.2, drawDistance: 1.6, ...BASE_EXTRAS, rocks: true },
@@ -89,8 +97,8 @@ export function richBase(d: Pick<DetailLevel, 'tier'>): boolean {
 }
 
 export const DETAIL_LEVELS: Record<DetailTier, DetailLevel> = {
-  low: { tier: 'low', pixelRatio: 1.25, antialias: false, shadowMap: 512, shadowReachM: 9, shadowCasters: 'rider', fogNearM: 500, fogFarM: 12000, post: 'light', anisotropy: 1, ...GEOMETRY.low, budget: { calls: 150, tris: 450_000 } },
-  medium: { tier: 'medium', pixelRatio: 1.5, antialias: false, shadowMap: 1024, shadowReachM: 55, shadowCasters: 'all', fogNearM: 600, fogFarM: 14000, post: 'light', anisotropy: 2, ...GEOMETRY.medium, budget: { calls: 200, tris: 800_000 } },
+  low: { tier: 'low', pixelRatio: 1.25, antialias: false, shadowMap: 512, shadowReachM: 9, shadowCasters: 'rider', fogNearM: 500, fogFarM: 12000, post: 'light', anisotropy: 2, ...GEOMETRY.low, budget: { calls: 150, tris: 450_000 } },
+  medium: { tier: 'medium', pixelRatio: 1.5, antialias: false, shadowMap: 1024, shadowReachM: 64, shadowCasters: 'all', fogNearM: 600, fogFarM: 14000, post: 'light', anisotropy: 4, ...GEOMETRY.medium, budget: { calls: 200, tris: 800_000 } },
   high: { tier: 'high', pixelRatio: 2, antialias: true, shadowMap: 2048, shadowReachM: 70, shadowCasters: 'all', fogNearM: 600, fogFarM: 14000, post: 'full', anisotropy: 4, ...GEOMETRY.high, budget: { calls: 300, tris: 1_500_000 } },
   ultra: { tier: 'ultra', pixelRatio: 3, antialias: true, shadowMap: 4096, shadowReachM: 110, shadowCasters: 'all', fogNearM: 900, fogFarM: 14500, post: 'full', anisotropy: 8, ...GEOMETRY.ultra, budget: { calls: 400, tris: 2_500_000 } },
   // The S23's rendering: Ultra's (it holds 60 fps there) with MSAA (near free on a tiler) and soft shadows

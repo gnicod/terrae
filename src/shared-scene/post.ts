@@ -573,9 +573,9 @@ export class PostPipeline {
     u.useAO.value = full ? 1 : 0
     u.useWide.value = full ? 1 : 0
     u.vignette.value = 0.03
-    u.grain.value = full ? 0.008 : 0
+    u.grain.value = full ? 0.008 : fastThemeOnly ? 0.004 : 0.0045
     u.time.value = this.t % 100
-    if (full || themeOn) {
+    if (full || (themeOn && !fastThemeOnly)) {
       this.pass(this.combine, this.ldrRT)
       this.fxaa.uniforms.tDiffuse.value = this.ldrRT.texture
       this.pass(this.fxaa, null)

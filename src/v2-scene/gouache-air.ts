@@ -382,34 +382,36 @@ export function softCloudy<M extends THREE.MeshLambertMaterial>(m: M): M {
 #endif
   vec3 cdN = normalize(vNormal);
   vec3 cdWn = normalize((vec4(cdN, 0.0) * viewMatrix).xyz);
-  float cdSide = 0.55 * smoothstep(-0.2, 0.45, dot(cdN, cdSunV)) + 0.45 * smoothstep(-0.3, 0.3, cdWn.y);
-  float cdLit = smoothstep(0.5, 0.78, cdSide);
+  float cdPuff = sin(vCdP.x * 4.4 + vCdP.z * 3.1) * cos(vCdP.y * 4.2 - vCdP.x * 2.5) * 0.16
+               + sin(vCdP.z * 7.2 - vCdP.y * 5.1) * 0.08;
+  float cdSide = 0.55 * smoothstep(-0.22, 0.42, dot(cdN, cdSunV) + cdPuff) + 0.45 * smoothstep(-0.28, 0.34, cdWn.y + cdPuff * 0.65);
+  float cdLit = smoothstep(0.42, 0.76, cdSide);
   vec3 cdSk = cdSkyC / max(max(cdSkyC.r, cdSkyC.g), max(cdSkyC.b, 1e-3));
   vec3 cdShade = mix(vec3(0.6), cdSk * 0.62, 0.45) * clamp(dot(cdSkyC, vec3(0.33)) * 0.9, 0.35, 1.0);
-  float cdT = 0.5 * cdLit + 0.5 * smoothstep(-0.55, 0.25, vCdP.y);
+  float cdT = 0.5 * cdLit + 0.5 * smoothstep(-0.55, 0.25, vCdP.y + cdPuff * 0.45);
   vec3 cdTop = max(gl_FragColor.rgb, diffuseColor.rgb * 0.97);
-${graded ? `${styled ? `  cdTop = mix(cdTop, cdTop * vec3(1.04, 1.01, 0.94), 0.5) * gdCloudTop;
-  vec3 cdDeep = mix(gdCloudBelly * mix(0.9, 1.0, smoothstep(-0.5, 0.1, vCdP.y)), vec3(0.62, 0.76, 0.94), uStyleMode > 0.5 && uStyleMode < 1.5 ? 0.32 : 0.0);
+${graded ? `${styled ? `  cdTop = mix(cdTop, cdTop * vec3(1.10, 1.06, 0.98), 0.72) * gdCloudTop;
+  vec3 cdDeep = mix(gdCloudBelly * mix(0.86, 1.02, smoothstep(-0.5, 0.15, vCdP.y + cdPuff * 0.4)), vec3(0.56, 0.70, 0.90), uStyleMode > 0.5 && uStyleMode < 1.5 ? 0.54 : 0.0);
   if (uStyleMode > 1.5 && uStyleMode < 2.5) {
-    cdTop = mix(cdTop, vec3(1.02, 0.99, 0.91), 0.35);
-    cdDeep = mix(cdDeep, vec3(0.74, 0.78, 0.86), 0.28);
+    cdTop = mix(cdTop, vec3(1.06, 1.02, 0.94), 0.42);
+    cdDeep = mix(cdDeep, vec3(0.70, 0.75, 0.86), 0.34);
   } else if (uStyleMode > 2.5 && uStyleMode < 3.5) {
-    cdTop = mix(cdTop, vec3(1.03, 0.99, 0.91), 0.42);
-    cdDeep = mix(cdDeep, vec3(0.68, 0.78, 0.92), 0.44);
+    cdTop = mix(cdTop, vec3(1.06, 1.02, 0.93), 0.48);
+    cdDeep = mix(cdDeep, vec3(0.64, 0.75, 0.91), 0.48);
   } else if (uStyleMode > 3.5) {
-    cdTop = mix(cdTop, vec3(1.03, 1.02, 1.00), 0.38);
-    cdDeep = mix(cdDeep, vec3(0.70, 0.80, 0.92), 0.34);
+    cdTop = mix(cdTop, vec3(1.08, 1.06, 1.02), 0.46);
+    cdDeep = mix(cdDeep, vec3(0.66, 0.77, 0.92), 0.42);
   }` : `  cdTop *= gdCloudTop;
   vec3 cdDeep = gdCloudBelly * mix(0.9, 1.0, smoothstep(-0.5, 0.1, vCdP.y));`}
-  cdT = 0.35 * cdLit + 0.65 * smoothstep(-0.2, 0.6, vCdP.y);
-  gl_FragColor.rgb = mix(cdDeep, cdTop, smoothstep(0.15, 0.7, cdT));` : `  vec3 cdDeep = mix(cdShade, cdTop * vec3(0.9, 0.92, 0.98), 0.8);
+  cdT = 0.42 * cdLit + 0.58 * smoothstep(-0.24, 0.56, vCdP.y + cdPuff * 0.65);
+  gl_FragColor.rgb = mix(cdDeep, cdTop, smoothstep(0.14, 0.68, cdT));` : `  vec3 cdDeep = mix(cdShade, cdTop * vec3(0.9, 0.92, 0.98), 0.8);
   gl_FragColor.rgb = mix(cdDeep, cdTop, cdT);`}
   vec3 cdCam = normalize(vViewPosition);
   float cdEdge = 1.0 - abs(dot(cdN, cdCam));
   float cdBack = max(dot(-cdCam, cdSunV), 0.0);
   float cdLow = 1.0 - smoothstep(0.15, 0.55, (vec4(cdSunV, 0.0) * viewMatrix).y);
-${graded && styled ? `  float cdRimK = uStyleMode > 0.5 ? 0.42 : 0.35;
-  gl_FragColor.rgb += cdSunC * pow(cdEdge, 2.5) * (0.20 + 0.80 * cdBack * cdBack) * (0.22 + 0.78 * cdLow) * cdRimK * cdLit;` : `  gl_FragColor.rgb += cdSunC * pow(cdEdge, 2.5) * (0.15 + 0.85 * cdBack * cdBack) * cdLow * 0.35 * cdLit;`}
+${graded && styled ? `  float cdRimK = uStyleMode > 0.5 ? 0.78 : 0.42;
+  gl_FragColor.rgb += cdSunC * pow(cdEdge, 2.2) * (0.30 + 0.70 * cdBack * cdBack) * (0.32 + 0.68 * cdLow) * cdRimK * (0.3 + 0.7 * cdLit);` : `  gl_FragColor.rgb += cdSunC * pow(cdEdge, 2.5) * (0.15 + 0.85 * cdBack * cdBack) * cdLow * 0.35 * cdLit;`}
 }
 ${graded ? `#if defined(USE_FOG) && !defined(CD_BANK)
 vec3 cdPre = gl_FragColor.rgb;

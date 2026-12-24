@@ -884,6 +884,9 @@ export function createRoadMaterial(): THREE.MeshLambertMaterial {
       sh.uniforms.uRiderDir = RIDER_LAMP.dir
     }
     if (painted) {
+      sh.vertexShader = 'attribute vec4 aStone;\nvarying vec4 vStone;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\nvStone = aStone;')
+      sh.fragmentShader = '#define RP_STONE\nvarying vec4 vStone;\n' + sh.fragmentShader
       sh.uniforms.uRoadSun = ROAD_SUN_TINT
       sh.uniforms.uRoadLow = ROAD_SUN_TINT.low
       sh.fragmentShader = sh.fragmentShader.replace(
@@ -898,16 +901,23 @@ export function createRoadMaterial(): THREE.MeshLambertMaterial {
 ${painted ? `if (vRoadUv.z > 0.5 && floor(vSurf + 0.5) < 0.5) {
   float rAx = abs(vRoadUv.x);
   float rTrackPos = vRoadUv.z >= 2.6 ? vRoadUv.z * 0.46 : vRoadUv.z * 0.36;
-  float rWheel = exp(-pow((rAx - rTrackPos) / 0.42, 2.0));
+  float rWheelD = (rAx - rTrackPos) / 0.42;
+  float rWheel = exp(-rWheelD * rWheelD);
   float rGutter = smoothstep(max(0.2, vRoadUv.z - 0.45), vRoadUv.z, rAx);
-  float rPatch = step(0.84, fract(sin(dot(floor(vec2(vRoadUv.x * 0.55, vRoadUv.y / 9.5)), vec2(27.1, 91.7))) * 43758.5453));
-  diffuseColor.rgb *= 1.0 + 0.055 * rWheel - 0.075 * rGutter - 0.045 * rPatch * (1.0 - rGutter);
+  // Weathering follows the shoulder instead of a repeating grid of repairs.
+  float rWear = rpNoise(vec2(vRoadUv.x * 1.25, vRoadUv.y * .24));
+  float rDust = smoothstep(.40, .82, rWear) * smoothstep(.0, .76, rAx - vRoadUv.z + .86);
+  diffuseColor.rgb *= 1.0 + .072 * rWheel - .13 * rGutter + .075 * (rWear - .5);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.28,.225,.16), .24 * rDust);
 }
 ` : ''}if (vRoadUv.z >= 3.0 && floor(vSurf + 0.5) < 0.5) {
   vec2 mfw = fwidth(vRoadUv.xy);
   float mfade = 1.0 - smoothstep(0.25, 0.6, max(mfw.x, mfw.y));
   float ax = abs(vRoadUv.x);
-${painted ? '  mfade *= 0.72 + 0.26 * rpHash(floor(vRoadW.xz * 0.86));\n' : ''}  float dash = (1.0 - smoothstep(0.1, 0.1 + max(0.08, mfw.x * 1.5)${wx ? ' + 0.05 * wxWet' : ''}, ax)) * step(fract(vRoadUv.y / 9.0), 0.38);
+${painted ? '  mfade *= 0.74 + 0.24 * rpNoise(vRoadW.xz * 0.9);\n' : ''}  // Filter both ends of each 3.42 m stripe as well as its width.
+  float dashDist = abs(fract(vRoadUv.y / 9.0 - .19 + .5) - .5) * 9.0;
+  float dashAA = max(.015, .5 * mfw.y);
+  float dash = (1.0 - smoothstep(0.1, 0.1 + max(0.08, mfw.x * 1.5)${wx ? ' + 0.05 * wxWet' : ''}, ax)) * (1.0 - smoothstep(1.71 - dashAA, 1.71 + dashAA, dashDist));
   float edge = vRoadUv.z >= 3.6 ? (1.0 - smoothstep(0.05, 0.05 + max(0.04, mfw.x)${wx ? ' + 0.04 * wxWet' : ''}, abs(ax - (vRoadUv.z - 0.45)))) : 0.0;
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.85, 0.8), edge * 0.8${wx ? ' * (1.0 - 0.3 * wxWet)' : ''} * mfade);
   diffuseColor.rgb = mix(diffuseColor.rgb, uCentreTint, dash${wx ? ' * (1.0 - 0.3 * wxWet)' : ''} * mfade);
@@ -918,7 +928,8 @@ ${painted ? '  mfade *= 0.72 + 0.26 * rpHash(floor(vRoadW.xz * 0.86));\n' : ''} 
       sh.fragmentShader = sh.fragmentShader.replace(
         'gl_FragColor.rgb += roadSheen(normal) * (1.0 - rsMatte);',
         `{
-  float rWheelS = vRoadUv.z > 0.5 ? exp(-pow((abs(vRoadUv.x) - vRoadUv.z * 0.45) / 0.48, 2.0)) : 0.0;
+  float rSheenD = (abs(vRoadUv.x) - vRoadUv.z * .45) / .48;
+  float rWheelS = vRoadUv.z > .5 ? exp(-rSheenD * rSheenD) : 0.;
   vec3 rV = normalize(vViewPosition);
   vec3 rH = normalize(sunDirView + rV);
   float rGraze = pow(max(dot(normalize(normal), rH), 0.0), mix(44.0, 22.0, uRoadLow));
@@ -945,7 +956,7 @@ ${painted ? '  mfade *= 0.72 + 0.26 * rpHash(floor(vRoadW.xz * 0.86));\n' : ''} 
       )
     }
   }
-  m.customProgramCacheKey = () => 'fx-road7-v2mark' + (wx ? '-wx' : '') + (rl ? '-rl' : '') + (painted ? '-s10' : '')
+  m.customProgramCacheKey = () => 'fx-road7-v2mark' + (wx ? '-wx' : '') + (rl ? '-rl' : '') + (painted ? '-s10-stone' : '')
   m.userData.shared = true
   return m
 }

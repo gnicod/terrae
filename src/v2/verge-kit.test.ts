@@ -80,14 +80,14 @@ describe('verge kit placement', () => {
     expect(NO_COVER_BIOMES.has('canary-volcanic')).toBe(true)
     expect(NO_COVER_BIOMES.size).toBe(1)
   })
-  it('the mid-range tier lays half, the switch (density 0) lays none', () => {
+  it('scales verge density by tier and honours explicit half and zero overrides', () => {
     const full = lay('garrigue', 1).length
     const half = lay('garrigue', 0.5).length
     expect(half / full).toBeGreaterThan(0.4)
     expect(half / full).toBeLessThan(0.6)
     expect(lay('garrigue', 0)).toHaveLength(0)
-    expect(kitDensityOf(1)).toBe(0.5)
-    expect(kitDensityOf(1.3)).toBe(0.5)
+    expect(kitDensityOf(1)).toBe(0.72)
+    expect(kitDensityOf(1.3)).toBe(0.85)
     expect(kitDensityOf(1.8)).toBe(1)
     expect(kitDensityOf(4.5)).toBe(1)
   })

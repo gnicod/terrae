@@ -156,5 +156,8 @@ export function* cutTubeOpenings(
     interpolate(dst)
     g.setAttribute(name, dst)
   }
-  return () => interpolate(g.attributes.color as BufferAttribute)
+  return () => {
+    interpolate(g.attributes.color as BufferAttribute)
+    if (g.attributes.aStone) interpolate(g.attributes.aStone as BufferAttribute)
+  }
 }

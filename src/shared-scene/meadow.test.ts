@@ -63,7 +63,7 @@ describe('roadside meadow', () => {
     field.set('a', sites)
     field.update(0, 0, .02, 'spring', true, true)
     expect(root.children.filter(child => child.visible)).toEqual([mesh])
-    expect(mesh.count).toBe(96)
+    expect(mesh.count).toBe(128)
     expect(mesh.geometry.getAttribute('position').count / 3 * mesh.count).toBeLessThan(8000)
     const before = mesh.instanceMatrix.array.slice()
     const version = mesh.instanceMatrix.version

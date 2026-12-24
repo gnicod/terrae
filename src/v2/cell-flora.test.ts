@@ -349,3 +349,18 @@ describe('V2 hillside planting', () => {
     }
   })
 })
+
+it('clusters trees on remote wooded mountain slopes and keeps the existing land and clearance checks', () => {
+  const hill = probes({ anchors: [], roadDist: () => 900, groundY: x => 850 + x * .22 })
+  const options = { ...OPT, mountain: true, shoreAnchors: [[120, 120] as [number, number]], hillside: () => 1, cardCap: 600 }
+  const stands = place(hill, [], options)
+  expect(stands.stats.groves).toBeGreaterThan(0)
+  expect(stands.stats.full).toBe(0)
+  expect(stands.stats.cards).toBeLessThanOrEqual(options.cardCap)
+  expect(stands.sites).toEqual(place(hill, [], options).sites)
+  for (const override of [{ wcAt: () => WC.water }, { groundY: () => 2250 }, { hit: () => true },
+    { blocked: () => true }, { groundY: (x: number) => 750 + x * 2 }, { treeShare: () => 0 }]) {
+    const field = { ...hill, ...override }
+    expect(place(field, [], options).sites).toEqual(place(field, [], { ...options, hillside: undefined }).sites)
+  }
+})

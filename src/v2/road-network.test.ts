@@ -338,3 +338,31 @@ it('lifts a preview flyover over a crossing with its ramps while keeping paralle
     expect(net.heightAt(-3, 0)).toBeCloseTo(net.heightAt(-2, 100), 4)
   }
 })
+
+it('fits a buried mountain tunnel to the open road on both sides, including reversed approaches', () => {
+  const net = new RoadNetwork()
+  const ways = [
+    way(1, [2, 1], [[100, 0], [0, 0]], 'primary'),
+    { ...way(2, [2, 3], [[100, 0], [280, 0]], 'primary'), tu: 1 as const },
+    way(3, [4, 3], [[420, 0], [280, 0]], 'primary'),
+  ]
+  net.ensureProfiles(cellOf(ways, x => 800 + Math.max(0, Math.min(x, 380 - x)) * .2))
+  for (const w of ways) {
+    const p = net.profileOf(w.id)!
+    expect(Math.max(...p.y)).toBeLessThan(801)
+    expect(Math.min(...p.y)).toBeGreaterThan(799)
+  }
+  expect(net.profileOf(2)!.kind.every(k => k === 'tunnel')).toBe(true)
+})
+
+it('preserves a sustained climb through a tunnel', () => {
+  const net = new RoadNetwork()
+  net.ensureProfiles(cellOf([
+    way(1, [1, 2], [[0, 0], [100, 0]], 'primary'),
+    { ...way(2, [2, 3], [[100, 0], [280, 0]], 'primary'), tu: 1 as const },
+    way(3, [3, 4], [[280, 0], [420, 0]], 'primary'),
+  ], x => 800 + .05 * x + Math.max(0, Math.min(x - 100, 280 - x)) * .2))
+  const p = net.profileOf(2)!
+  expect(p.y[0]).toBeCloseTo(805, 0)
+  expect(p.y[p.y.length - 1]).toBeCloseTo(814, 0)
+})

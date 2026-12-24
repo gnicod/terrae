@@ -501,6 +501,59 @@ export class RoadNetwork {
     return any ? out : null
   }
 
+  // On steep hills a coarse DEM can put both tunnel mouths on the slope
+  // above the cut. Only correct a two-ended hump on a through road. The
+  // outside samples constrain the grade, never the height of the roof.
+  private fitTunnel(tube: Entry, changed: Entry[]): void {
+    const length = tube.samples.total
+    if (!tube.base?.straight || tube.gaps || length < 60 || length > 500) return
+    const ends = [tube.way.osm[0], tube.way.osm[tube.way.osm.length - 1]]
+    const arms: { e: Entry; start: number; dir: number; j: number; d: number; y: number }[] = []
+    for (const id of ends) {
+      const refs = this.nodeWays.get(id)
+      if (this.nodes.has(id) || refs?.length !== 2) return
+      const ref = refs.find(r => r.entry !== tube)
+      if (!ref) return
+      const { entry: e, i } = ref
+      if (!e.base || e.gaps || e.way.tu || e.way.br || e.way.roundabout || e.cls !== tube.cls ||
+          (i !== 0 && i !== e.way.osm.length - 1)) return
+      const { s, total } = e.samples
+      const dir = i === 0 ? 1 : -1
+      const start = i === 0 ? 0 : s.length - 1
+      let j = start
+      while (Math.abs(s[j] - s[start]) < 100 && j + dir >= 0 && j + dir < s.length) {
+        j += dir
+      }
+      const d = Math.abs(s[j] - s[start])
+      const y = e.raw[j]
+      if (d < 80 || e.raw[start] - y < .12 * d) return
+      // Do not move a junction in the approach.
+      for (let k = 1; k < e.way.osm.length - 1; k++) {
+        const at = s[e.samples.nodeAt[k]]
+        if ((i === 0 ? at : total - at) < d && (this.nodeWays.get(e.way.osm[k])?.length ?? 0) > 1) return
+      }
+      arms.push({ e, start, dir, j, d, y })
+    }
+    const [a, b] = arms
+    const grade = (b.y - a.y) / (length + a.d + b.d)
+    if (a.e === b.e || Math.abs(grade) > .05) return
+    const mouths = [a.y + grade * a.d, b.y - grade * b.d]
+    const bore = tube.raw.slice()
+    bore[0] = mouths[0]
+    bore[bore.length - 1] = mouths[1]
+    tube.base = buildProfile(tube.samples, bore, tube.cls, { tu: true })
+    changed.push(tube)
+    arms.forEach(({ e, start, dir, j, d, y }, side) => {
+      const raw = e.raw.slice()
+      const s = e.samples.s
+      for (let k = start; k !== j; k += dir) {
+        raw[k] = mouths[side] + (y - mouths[side]) * Math.abs(s[k] - s[start]) / d
+      }
+      e.base = buildProfile(e.samples, raw, e.cls)
+      changed.push(e)
+    })
+  }
+
   /** Fill the entry's NaN samples from this DEM and rebuild its base profile when anything was filled */
   private fill(e: Entry, dem: NetCell['dem']): boolean {
     if (e.base && e.gaps === 0) return false
@@ -778,6 +831,12 @@ export class RoadNetwork {
       if (performance.now() - mark > SLICE_MS) {
         yield
         mark = performance.now()
+      }
+    }
+    for (const w of cell.graph.ways) {
+      if (w.tu) {
+        const tube = this.entries.get(w.id)
+        if (tube) this.fitTunnel(tube, changed)
       }
     }
     // Junctions inside this cell: every incident way of such a node is in the slice, so the mean is whole

@@ -30,9 +30,11 @@ describe('world theme anti-aliasing & purity', () => {
     expect(patched).not.toContain('max(max(step(0.99999, dL)')
   })
 
-  it('keeps FXAA active whenever any non-default visual theme is enabled', () => {
+  it('keeps FXAA for light and full themes, with one direct pass when post is off', () => {
     const src = readFileSync(new URL('./post.ts', import.meta.url), 'utf8')
-    expect(src).toContain('if (full || themeOn)')
+    expect(src).toContain("const fastThemeOnly = this.quality === 'off'")
+    expect(src).toContain('if (full || (themeOn && !fastThemeOnly))')
+    expect(src).toContain('this.pass(this.combine, null)')
   })
 
   it('uses contour-aligned oil strokes for pleinair and clean optical clarity for real', () => {

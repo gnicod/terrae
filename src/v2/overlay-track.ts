@@ -11,13 +11,13 @@
 // gaps when asked (more cells came in) and recomputes the window; the arrays change in place so every holder
 // of the Track reads the new road.
 import { MAX_GRADE, type Track } from '../shared/route-track'
-import { limitProfileCurvature, ROAD_GRADE_CHANGE_PER_10M, smoothLinearProfile } from '../shared/road-grade'
+import { limitProfileCurvature, ROAD_GRADE_CHANGE_PER_10M } from '../shared/road-grade'
 import { CRR_BY_ID, SURFACE_ID, surfaceFromTag } from '../shared/surface'
 import { ROUTE_ROAD_MIN_M, routeRoadHalf } from './route-road'
 import { roadSurfaceId } from './road-surface'
 import { RouteMatcher, type MatchNetwork, type RouteSamples } from './map-match'
 import { STRIP_HALF_M } from './cell-terrain'
-import { profileAt, smoothAlong, type Profile, type ProfileClass } from './road-profile'
+import { limitGrades, profileAt, smoothAlong, STEP_M, type Profile, type ProfileClass } from './road-profile'
 
 /** A route sample this close to its matched way rides the way's centre line; further, the raw polyline */
 export const SNAP_M = 5
@@ -371,8 +371,18 @@ export class OverlayTrack {
               const subY = raw.subarray(w0 - r0, w1 - r0 + 1)
               let cached = this.gradeWindows.get(w0)
               if (!cached || cached.raw.length !== subY.length || !cached.raw.every((h, j) => h === subY[j])) {
-                const deSagged = smoothLinearProfile(subS, subY, KINK_PAD_M)
-                const smooth = limitProfileCurvature(subS, deSagged, { cap: MAX_GRADE, maxChangePer10m: Math.min(0.022, ROAD_GRADE_CHANGE_PER_10M) })
+                // Join the untouched profile at both ends. Extrapolating the
+                // road through a level mouth used to invent extra climbing
+                // and leave a height step just outside the fitted window.
+                const filtered = smoothAlong(subS, subY, 2 * KINK_PAD_M)
+                const change = Math.min(0.022, ROAD_GRADE_CHANGE_PER_10M)
+                const run = tr.s[w1] - tr.s[w0]
+                const rise = filtered[filtered.length - 1] - filtered[0]
+                // If the anchors themselves demand an impossible slope,
+                // prioritise the trainer cap over closing the height error.
+                const smooth = Math.abs(rise) <= MAX_GRADE * run
+                  ? Array.from(limitGrades(subS, filtered, MAX_GRADE, change * STEP_M / 10))
+                  : limitProfileCurvature(subS, filtered, { cap: MAX_GRADE, maxChangePer10m: change })
                 if (this.gradeWindows.size >= 64) this.gradeWindows.delete(this.gradeWindows.keys().next().value!)
                 cached = { raw: subY.slice(), smooth }
                 this.gradeWindows.set(w0, cached)
@@ -384,6 +394,21 @@ export class OverlayTrack {
       }
       i = r1 + 1
     }
+
+    // One unmatched station at either end has no separate route strip.
+    // Keep the rider above the terrain, but continue the adjoining grade
+    // so the offset between terrain and road doesn't reach the trainer.
+    if (i0 > 0 && i1 < n - 1) return
+    const extendEnd = (end: number, dir: 1 | -1) => {
+      const near = end + dir, far = near + dir
+      if (this.onRoad[end] || !isSurfaceRoad(near) || !isSurfaceRoad(far)) return
+      const ds = tr.s[far] - tr.s[near]
+      if (Math.abs(ds) < 1e-6) return
+      const grade = Math.max(-MAX_GRADE, Math.min(MAX_GRADE, (gy[far] - gy[near]) / ds))
+      gy[end] = gy[near] + grade * (tr.s[end] - tr.s[near])
+    }
+    if (i0 === 0) extendEnd(0, 1)
+    if (i1 === n - 1) extendEnd(n - 1, -1)
   }
 
   /** P4: is the rider inside a drawn tunnel tube at metres `s` along the route */
@@ -527,6 +552,20 @@ export class OverlayTrack {
         let lo = Infinity
         for (let q = k; q >= g0 && tr.s[k] - tr.s[q] <= GAP_CLOSE_M; q--) lo = Math.min(lo, dil[q - g0])
         for (let q = k + 1; q < g1 && tr.s[q] - tr.s[k] <= GAP_CLOSE_M; q++) lo = Math.min(lo, dil[q - g0])
+        // A valley needs two banks. At a route boundary the truncated
+        // closing window sees only the uphill bank and can flatten up to
+        // GAP_CLOSE_M of a perfectly steady climb or descent. Include the
+        // one-sided maximum from the missing half of the window as well.
+        if (tr.s[k] - tr.s[0] <= GAP_CLOSE_M) {
+          let left = -Infinity
+          for (let q = 0; q <= k; q++) left = Math.max(left, base[q - g0])
+          lo = Math.min(lo, left)
+        }
+        if (tr.s[n - 1] - tr.s[k] <= GAP_CLOSE_M) {
+          let right = -Infinity
+          for (let q = k; q < n; q++) right = Math.max(right, base[q - g0])
+          lo = Math.min(lo, right)
+        }
         // Only what is deeper than the slack is filled: the noise of an open DEM is left to the ground, a ravine is bridged to within a metre
         const y = base[k - g0] + Math.max(0, lo - base[k - g0] - GAP_CLOSE_SLACK_M)
         if (Math.abs(y - tr.y[k]) > 0.01) changed++

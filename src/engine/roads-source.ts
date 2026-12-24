@@ -20,7 +20,9 @@ export type RoadsFetcher = (x: number, y: number, signal?: AbortSignal) => Promi
 /** A cold tile is one Overpass query (about 1 s, up to the backend's 55 s budget when busy) */
 const TIMEOUT_MS = 60_000
 
-const memory = new Map<string, Promise<RoadsTile | null>>()
+// Two games may share the same fallback API but mount different local packs.
+const bySource = new WeakMap<typeof fetch, Map<string, Promise<RoadsTile | null>>>()
+const defaultFetch: typeof fetch = (input, init) => fetch(input, init)
 
 /** Tries per tile (the first plus retries) and the wait before each retry, milliseconds */
 export const ROADS_TRIES = 3
@@ -92,7 +94,9 @@ export async function fetchTile(api: string, x: number, y: number, signal?: Abor
  * The fetcher the cells (and the free ride) walk with, at the API base `api`; failures are not remembered (the next ride asks
  * again). The memory is keyed by the base too: a game on other endpoints never reads the ride's tiles
  */
-export function roadsFetcher(api: string, fetchImpl?: typeof fetch): RoadsFetcher {
+export function roadsFetcher(api: string, fetchImpl: typeof fetch = defaultFetch): RoadsFetcher {
+  const memory = bySource.get(fetchImpl) ?? new Map<string, Promise<RoadsTile | null>>()
+  bySource.set(fetchImpl, memory)
   return (x, y, signal) => {
     const key = `${api}|${x}/${y}`
     const known = memory.get(key)

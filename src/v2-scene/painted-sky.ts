@@ -81,13 +81,24 @@ const SKY_DRAMA_PARS = `uniform vec3 uSkySunRaw;
 uniform vec3 uSkyTwilight;
 uniform float uSkyGlowK;
 uniform float uSkyDayK;
+float sdHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float sdNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(sdHash(i), sdHash(i + vec2(1.0, 0.0)), f.x),
+    mix(sdHash(i + vec2(0.0, 1.0)), sdHash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
 `
 
 const END_FROM = 'gl_FragColor=vec4(c,1.0);'
 
 // Injected right before gl_FragColor=vec4(c,1.0); (and before/after DOME_NIGHT_BLOCK — both add onto `c`):
 // dithered gouache staircase bands, azimuthal warm horizon wrap toward a low sun, anti-sun Belt of Venus,
-// inner gouache solar ring, and radial crepuscular light fan.
+// delicate high-altitude procedural cirrus wisps, inner gouache solar ring, and radial crepuscular light fan.
 const SKY_DRAMA_BLOCK = `if (uSkyDayK > 0.001) {
   float sdIgn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
   float sdH = h + sdIgn * 0.012;
@@ -105,17 +116,33 @@ const SKY_DRAMA_BLOCK = `if (uSkyDayK > 0.001) {
   float sdLowBand = (1.0 - smoothstep(-0.02, 0.34, sdH)) * smoothstep(-0.18, 0.02, sdH);
   float sdSunWrap = pow(max(sdAz, 0.0), 2.2) * sdLowBand * uSkyGlowK;
   float sdAntiWrap = pow(max(-sdAz, 0.0), 1.6) * (1.0 - smoothstep(0.0, 0.26, sdH)) * smoothstep(-0.12, 0.03, sdH) * uSkyGlowK;
-  c = mix(c, mix(bot, uSkySunRaw, 0.52) * 1.08, sdSunWrap * 0.56);
-  c = mix(c, uSkyTwilight, sdAntiWrap * 0.40);
+  c = mix(c, mix(bot, uSkySunRaw, 0.52) * 1.08, sdSunWrap * 0.58);
+  c = mix(c, uSkyTwilight, sdAntiWrap * 0.42);
 
-  float sdRing = smoothstep(0.9945, 0.9982, s) * 0.32 * uSkyDayK;
+  // High-altitude procedural cirrus filaments projected across the sky dome (zero extra meshes/VRAM)
+  if (d.y > 0.03) {
+    vec2 sdSkyUv = d.xz / (d.y + 0.14);
+    vec2 sdFlowA = sdSkyUv * vec2(1.45, 0.34) + vec2(0.18, 0.42);
+    vec2 sdFlowB = mat2(0.92, -0.39, 0.39, 0.92) * sdSkyUv * vec2(2.6, 0.62) + vec2(-1.3, 0.85);
+    float sdWispA = sdNoise(sdFlowA);
+    float sdWispB = sdNoise(sdFlowB);
+    float sdWispC = sdNoise(sdFlowA * 2.4 + vec2(sdWispB * 1.4, -0.6));
+    float sdCirrus = smoothstep(0.56, 0.88, sdWispA * 0.52 + sdWispB * 0.28 + sdWispC * 0.20);
+    float sdFade = smoothstep(0.03, 0.20, d.y) * (1.0 - smoothstep(0.68, 0.97, d.y));
+    float sdSunTint = pow(max(s, 0.0), 3.0) * (0.45 + 0.55 * uSkyGlowK);
+    vec3 sdWispCol = mix(vec3(0.96, 0.97, 1.0), mix(vec3(1.0, 0.95, 0.86), uSkySunRaw * 1.15, 0.55), sdSunTint);
+    c = mix(c, sdWispCol, sdCirrus * sdFade * (0.28 + 0.22 * uSkyGlowK) * uSkyDayK);
+  }
+
+  float sdRing = smoothstep(0.9935, 0.9980, s) * 0.44 * uSkyDayK;
+  float sdAura = pow(max(s, 0.0), 10.0) * (0.10 + 0.22 * uSkyGlowK) * uSkyDayK;
   vec3 sdUpAx = abs(sdSun.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 sdRight = normalize(cross(sdUpAx, sdSun));
   vec3 sdUp = cross(sdSun, sdRight);
   float sdAng = atan(dot(d, sdUp), dot(d, sdRight));
   float sdFanWave = 0.5 + 0.5 * sin(sdAng * 5.0 + 0.7) * cos(sdAng * 3.0 - 0.4);
   float sdFanMask = pow(s, 3.2) * (1.0 - smoothstep(0.996, 0.9995, s)) * smoothstep(-0.05, 0.28, d.y + 0.08) * (1.0 - smoothstep(0.25, 0.65, d.y));
-  c += sunCol * sdRing + mix(sunCol, uSkySunRaw, 0.6) * (sdFanWave * sdFanMask * uSkyGlowK * 0.18);
+  c += sunCol * (sdRing + sdAura) + mix(sunCol, uSkySunRaw, 0.6) * (sdFanWave * sdFanMask * uSkyGlowK * 0.22);
 }
 `
 

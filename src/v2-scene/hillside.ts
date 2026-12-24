@@ -2,9 +2,11 @@ import type { Color } from 'three'
 import { GEOMETRY } from '../shared/detail'
 import { vnoise } from '../shared-scene/gouache'
 
-// Leave Low and Medium on their existing scatter pass and triangle budget.
+// Keep low and medium tiers lean while breaking up bare hillsides with a small silhouette budget.
 export function hillsideCards(density: number): number {
-  return density < GEOMETRY.high.treeDensity ? 0 : Math.round(Math.min(2, density) * 230)
+  if (density < GEOMETRY.medium.treeDensity) return 140
+  if (density < GEOMETRY.high.treeDensity) return 240
+  return Math.round(Math.min(2, density) * 230)
 }
 
 // Session metres keep patches continuous across cells, including terrain repaints.
@@ -32,4 +34,19 @@ export function paintHillside(c: Color, x: number, z: number, strength = 1, summ
   c.r *= 1 - .34 * green - .43 * shade
   c.g *= 1 - .08 * green - .38 * shade
   c.b *= 1 + .09 * green + .11 * shade
+}
+
+// Sample the actual relief, so a high plateau or a city at altitude
+// does not take a mountain's tree budget. Stop as soon as the range is clear.
+export function mountainCards(density: number, b: { minX: number; maxX: number; minZ: number; maxZ: number },
+  height: (x: number, z: number) => number): number {
+  let lo = Infinity, hi = -Infinity
+  for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
+    const y = height(b.minX + (i + .5) * (b.maxX - b.minX) / 5, b.minZ + (j + .5) * (b.maxZ - b.minZ) / 5)
+    if (!Number.isFinite(y)) continue
+    lo = Math.min(lo, y)
+    hi = Math.max(hi, y)
+    if (hi - lo >= 110 && lo < 2100) return Math.round(Math.min(1600, 960 * density))
+  }
+  return 0
 }

@@ -133,8 +133,8 @@ describe('geometry multipliers per tier (over the Low counts)', () => {
     expect(GEOMETRY.high).toMatchObject({ terrainDensity: 1.8, treeDensity: 1.8, houseDensity: 1.8, flowerDensity: 1.8, lifeDensity: 1.6, drawDistance: 1.3 })
     expect(GEOMETRY.ultra).toMatchObject({ terrainDensity: 2.5, treeDensity: 2.5, houseDensity: 2.5, flowerDensity: 2.5, lifeDensity: 2.2, drawDistance: 1.6 })
     for (const t of DETAIL_TIERS) expect(DETAIL_LEVELS[t]).toMatchObject(GEOMETRY[t])
-    // The Epic extras stay off below Epic
-    for (const t of ['low', 'medium', 'high', 'ultra'] as const) expect(GEOMETRY[t]).toMatchObject({ grassDensity: 0, rocks: t === 'high' || t === 'ultra', strata: false, houseFrames: false, hiPolyRiders: false })
+    // All tiers draw budgeted rocks. The other extras stay off below Epic.
+    for (const t of ['low', 'medium', 'high', 'ultra'] as const) expect(GEOMETRY[t]).toMatchObject({ grassDensity: 0, rocks: true, strata: false, houseFrames: false, hiPolyRiders: false })
   })
   it('Epic is the S23 tier: Auto starts there on an Adreno 740+ phone only, opt-in elsewhere, inside a phone budget', () => {
     expect(tierForGpu({ renderer: 'Adreno (TM) 740', maxTextureSize: 16384, mobile: false })).toBe('ultra')

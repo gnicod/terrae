@@ -30,4 +30,9 @@ jobs:
       - run: npm run boundary
       - run: npm run build:showcase
       - run: npm test -- --maxWorkers=2
-      - run: npm pack && node -e "import('./dist/vite.js').then(m => m.terraeModels())"
+      - name: Check packaged Vite and PMTiles entry points
+        run: |
+          npm pack
+          node -e "import('./dist/vite.js').then(m => m.terraeModels())"
+          node -e "require('@terrae/engine/pmtiles').parseCatalog({version:1,regions:[]})"
+          node --input-type=module -e "import { createRegionalPacks } from '@terrae/engine/pmtiles'; createRegionalPacks({})"

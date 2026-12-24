@@ -228,6 +228,7 @@ export const NO_DEBUG: EngineDebug = Object.freeze({
   longViewOn: false,
   denseTerrain: false,
   softShade: false,
+  paintedRelief: true,
   farCarve: false,
   urbanFar: false,
   clearAir: false,

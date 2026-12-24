@@ -89,8 +89,8 @@ type Row = typeof TEMPERATE_ROW
 
 export const rowOf = (id: BiomeId | null | undefined): Row => (id && id !== 'temperate' ? PALETTES[id] : TEMPERATE_ROW)
 
-/** Kit density of a detail tier: the base phone tier (Low, mid-range) lays half, High and up the full kit */
-export const kitDensityOf = (flowerDensity: number): number => (flowerDensity >= 1.8 ? 1 : 0.5)
+/** Kit density of a detail tier: Low/Medium keep verges lively without overloading low-spec GPUs, High and up lay the full kit */
+export const kitDensityOf = (flowerDensity: number): number => (flowerDensity >= 1.8 ? 1 : flowerDensity >= 1.3 ? 0.85 : 0.72)
 
 /** Per instance value jitter, +-6 % */
 export const VALUE_JITTER = 0.06

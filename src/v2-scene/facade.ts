@@ -241,9 +241,10 @@ if (vWin.z < -.5 && (vWin.z > -2.5 || vWin.z < -4.5)) {
     vec2 sash = 1. - smoothstep(vec2(.014), vec2(.026) + fwW * .65, d);
     float rim = 1. - smoothstep(.023, .044 + fwW.x, min(edge.x, edge.y * 1.25));
     float bars = max(rim, max(sash.x, sash.y)) * trim;
-    float sky = smoothstep(.39, .87, p.y + (p.x - .5) * .32);
-    diffuseColor.rgb += vec3(.034, .078, .128) * sky * trim;
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.71, .66, .53), bars * .84);
+    float sky = smoothstep(.34, .88, p.y + (p.x - .5) * .36);
+    float diagGlint = smoothstep(.70, .92, 1.0 - abs(p.y * .78 + p.x * .62 - .82)) * .45;
+    diffuseColor.rgb += (vec3(.11, .24, .42) * sky + vec3(.22, .34, .48) * diagGlint) * trim;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.84, .80, .72), bars * .90);
     fwGeo *= 1. - bars;
   } else if (vWin.z > -5.5) {
     float panel = fcBox(vec2(p.x, fract(p.y * 2.)), vec2(.5), vec2(.355, .385), fwW * vec2(1., 2.));
@@ -357,8 +358,9 @@ if (vWin.z > 0.0 && vWin.y >= 0.0) {
   vec3 fcPane = fcWall * 0.2 + vec3(0.010, 0.016, 0.028);
   if (fcFl > 0.5) {
     vec3 fcCol = fcWall;
-    // the eave shadow under the cornice (a linear ramp over the top 0.4 m; towers of 31 floors and more have none)
-    float fcShade = clamp(1.0 - (fcFl * fwFl - vWin.y) * 2.5, 0.0, 1.0) * 0.24 * step(fcFl, 30.5);
+    // the eave shadow under the cornice (a linear ramp over the top 0.55 m; towers of 31 floors and more have none)
+    float fcShade = clamp(1.0 - (fcFl * fwFl - vWin.y) * 1.82, 0.0, 1.0) * 0.36 * step(fcFl, 30.5);
+    fcShade += (1.0 - smoothstep(0.0, 0.85, vWin.y)) * 0.24;
     // the shadow under a balcony slab and its rail: every floor above the ground on the balcony rows, the 2nd and 5th in a Paris block
     float fcBalHere = 0.0;
     if (vFax.y + vFax.z > 0.5 && (fcCv < 1.0 || fcCv > fwFl - 0.5)) {
@@ -375,16 +377,27 @@ if (vWin.z > 0.0 && vWin.y >= 0.0) {
     fcCol *= 1.0 - fcShade;
     // The same stone reveal and shadow for painted windows and the
     // glass on the near mesh. Fade subpixel trim before it can shimmer.
-    if (fcReg > .5 && fwHas > .5 && fcPaint < .5 && fwPx > 4.0) {
+    if (fcReg > .5 && fwHas > .5 && fcPaint < .5 && fwPx > 2.6) {
       float frame = fcBox(fcP, vec2(0.0, 1.475), vec2(.60, .73), fwW);
-      float sill = fcBox(fcP, vec2(0.0, .79), vec2(.67, .075), fwW);
-      float trim = smoothstep(4.0, 10.0, fwPx);
-      fcCol = mix(fcCol, fcWall * vec3(.63, .61, .60), trim * frame);
-      fcCol = mix(fcCol, fcWall * vec3(1.11, 1.07, 1.01), trim * sill);
+      float sill = fcBox(fcP, vec2(0.0, .79), vec2(.68, .08), fwW);
+      float trim = smoothstep(2.6, 7.5, fwPx);
+      fcCol = mix(fcCol, fcWall * vec3(.58, .56, .56), trim * frame);
+      fcCol = mix(fcCol, fcWall * vec3(1.16, 1.11, 1.04), trim * sill);
     }
-    // the window grid, as P17 draws it (not on geometry walls, nor in a shop or shuttered bay)
+    // the window grid: luminous glazed sky-reflecting panes with diagonal glint & painted cross-mullions
     float fwCov = fwMask + fwAvg;
-    fcCol = mix(fcCol, fcCol * 0.2 + vec3(0.010, 0.016, 0.028), fwCov);
+    float fwSkyK = smoothstep(-0.62, 0.58, fwC.y);
+    float fwDiagG = smoothstep(0.66, 0.90, 1.0 - abs(fwC.y * 0.85 + fwC.x * 0.72 - 0.18)) * 0.42;
+    vec3 fcGlassBase = mix(vec3(0.04, 0.08, 0.15), vec3(0.22, 0.40, 0.60), fwSkyK) + vec3(0.16, 0.26, 0.38) * fwDiagG;
+    vec3 fcGlassCol = mix(fcCol * 0.16 + vec3(0.02, 0.04, 0.08), fcGlassBase, smoothstep(1.8, 4.5, fwPx) * fwMask + (1.0 - fwMask) * 0.35);
+    float fcMullion = 0.0;
+    if (fwMask > 0.01 && fwPx > 3.5) {
+      float mV = 1.0 - smoothstep(0.02, 0.042 + fwW.x, abs(fwC.x));
+      float mH = 1.0 - smoothstep(0.02, 0.042 + fwW.y, abs(fwC.y - 0.08));
+      fcMullion = max(mV, mH) * smoothstep(3.5, 7.5, fwPx) * fwMask;
+      fcGlassCol = mix(fcGlassCol, vec3(0.84, 0.80, 0.72), fcMullion * 0.88);
+    }
+    fcCol = mix(fcCol, fcGlassCol, fwCov);
     int fcI = int(vFac.y);
     if (fcShop > 0.5) {
       float hb = vWin.z * 0.5;
@@ -427,7 +440,9 @@ if (vWin.z > 0.0 && vWin.y >= 0.0) {
     diffuseColor.rgb = fcCol;
   } else {
     float fwCov = fwMask + fwAvg;
-    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.2 + vec3(0.010, 0.016, 0.028), fwCov);
+    float fwSkyF = smoothstep(-0.62, 0.58, fwC.y);
+    vec3 fwGlassF = mix(vec3(0.04, 0.08, 0.15), vec3(0.20, 0.36, 0.56), fwSkyF);
+    diffuseColor.rgb = mix(diffuseColor.rgb, fwGlassF, fwCov);
   }
 }
 `

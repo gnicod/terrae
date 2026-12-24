@@ -88,6 +88,12 @@ const BRUSH_ASPHALT = `  if (id < 0.5) {
     // Faded aggregate catches the sun beside the darker repair seam.
     float grit = (1.0 - wheel) * (.04 + .14 * grain);
     float verge = smoothstep(halfW - 0.49, halfW, abs(uv.x) + 0.16 * brush + .084 * grain);
+    float chipNear = 1.0 - smoothstep(10.0, 42.0, length(vViewPosition));
+    float chipFade = rsFade(w, vec2(0.08)) * chipNear;
+    if (chipFade > 0.01) {
+      rsH = rpNoise(w * 11.0) * 0.65 + rpNoise(w * 23.0) * 0.35;
+      rsBumpK = 0.28 * chipFade;
+    }
     vec3 base = asph * vec3(.98, .955, .835) * (0.95 + 0.05 * wheel + 0.058 * brush + grain * .22);
     return base * (1. - .16 * seal - .19 * bead + grit - .39 * crack)
       * mix(vec3(1.), vec3(.87,.83,.76) + grain * .26, verge);
@@ -194,13 +200,23 @@ if (vRoadUv.z < -2. && vSurf < 1.5) {
   float spread = max(.01, fwidth(side));
   float dust = rpHash(floor(vRoadW.xz * 12.)) - .5;
   float pebbles = dust * rsFade(vRoadW.xz, vec2(.11));
-  float seam = smoothstep(.0,.13,side);
+  float seam = smoothstep(.0,.15,side);
   float verge = smoothstep(.30,.86,side + pebbles * .24);
   float gutter = 1. - smoothstep(.008,.025 + spread,abs(side - .16));
   float transverse = min(fract(vRoadUv.y / 2.4),1. - fract(vRoadUv.y / 2.4)) * 2.4;
   float joint = (1. - smoothstep(.008,.024 + spread,transverse)) * rsFade(vRoadUv.xy,vec2(.26));
-  vec3 bank = mix(vec3(.74, .71, .66),vec3(.52,.54,.36),verge);
-  diffuseColor.rgb *= bank * (.72 + .28 * seam + .34 * pebbles - .21 * gutter - .18 * joint);
+  vec3 bank = mix(vec3(.74, .71, .66),vec3(.46,.53,.33),verge);
+  diffuseColor.rgb *= bank * (.68 + .32 * seam + .34 * pebbles - .21 * gutter - .18 * joint);
+  #ifdef RP_STONE
+  if (vStone.x > .01) {
+    float seamWidth = .06 + .24 * rpNoise(vRoadW.xz * 5.) + .06 * pebbles;
+    float roadEdge = smoothstep(seamWidth - .1, seamWidth + .1, side);
+    float grain = .68 * rpNoise(vRoadW.xz * 2.7) + .32 * rpNoise(vRoadW.xz * 13.8);
+    vec3 chips = vStone.yzw / vStone.x * vec3(.44,.45,.54);
+    vec3 gravel = mix(vec3(.125,.12,.115), chips, roadEdge) * (.5 + grain * .98 + .40 * pebbles);
+    diffuseColor.rgb = mix(diffuseColor.rgb, gravel, vStone.x);
+  }
+  #endif
 }`
 
 const WINTER_VERGE = `

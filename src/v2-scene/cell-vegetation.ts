@@ -181,6 +181,9 @@ export interface VegetationArgs {
   allow?: number
   /** Additional silhouettes already priced in the fixed terrain budget. */
   hillCards?: number
+  /** R0 reserves extra silhouettes. R1 reuses its existing card budget. */
+  mountain?: number
+  shoreAnchors?: readonly [number, number][]
   ground?: { look: GroundLookHandle; data: GroundData }
   /** J13b: the rider's road (the world's route distance) and the full trees granted beside it, placed before any other */
   route?: { dist: (x: number, z: number, maxR: number) => number; full: number; /** FR1: `woodScale` of the cell (0 = not a wood by the route) */ wood?: number; /** The route's own polylines where no road carries it (J13b) */ gaps?: Array<{ sx: ArrayLike<number>; sz: ArrayLike<number>; cls?: ProfileClass }> }
@@ -306,7 +309,9 @@ export function* buildCellVegetation(a: VegetationArgs): Steps<VegetationResult>
   const routeDist = a.route?.dist
   const placed = yield* placeTrees(probes, verge, {
     fullCap: caps.full + routeFull,
-    cardCap: caps.cards + (a.hillCards ?? 0),
+    cardCap: caps.cards + (a.hillCards ?? 0) + (ring === 0 ? a.mountain ?? 0 : 0),
+    mountain: !!a.mountain,
+    shoreAnchors: a.shoreAnchors,
     nearM: NEAR_ROAD_M,
     density: d,
     seed,
@@ -314,7 +319,7 @@ export function* buildCellVegetation(a: VegetationArgs): Steps<VegetationResult>
     gardens: a.hillCards && a.reuse ? { houses: a.reuse.houses, cap: Math.floor(a.hillCards / 5) } : undefined,
     // Continue the groves into the outer ring from its existing card
     // budget. Reserve most sites there for mapped woodland.
-    hillside: a.hillCards ? hillsidePatch
+    hillside: a.hillCards || a.mountain ? hillsidePatch
       : ring === 1 && data.mvtOk && hillsideCards(d) ? hillsidePatch : undefined,
     pieceMs: 5,
     // J13b pass 3: the caps were set in FULL_TREE_TRIS a tree; each species counts its own far triangles (a spruce 11, an oak 38)

@@ -64,7 +64,7 @@ describe('World v2 rock and scree', () => {
     const geom = screeGeometry()
     expect(geom.getAttribute('position').count).toBe(9)
     geom.dispose()
-    setEngineDebug({ paintedRelief: true, road2Off: false })
+    setEngineDebug(null)
     try {
       const terrain = shadeTerrain(new THREE.MeshLambertMaterial(), false)
       const road = createRoadMaterial()

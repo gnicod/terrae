@@ -14,6 +14,7 @@ it('keeps repairs on asphalt and the gravel treatment off junction aprons', () =
   for (const mat of [roadShading(new THREE.MeshLambertMaterial()), createRoadMaterial()]) {
     const source = compile(mat)
     expect(source).toContain('float crack =')
+    expect(source).toContain('float trackDist =')
     expect(source).toContain('vRoadUv.z < -2. && vSurf < 1.5')
     expect(source).toContain('float gutter =')
     expect(source).toContain('vRoadUv.z > 0.0')

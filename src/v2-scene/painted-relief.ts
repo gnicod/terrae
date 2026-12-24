@@ -20,7 +20,7 @@ export function paintedRelief<M extends THREE.MeshLambertMaterial>(land: M, mapp
   land.addEventListener('dispose', release)
   const prior = land.onBeforeCompile
   const key = land.customProgramCacheKey()
-  land.customProgramCacheKey = () => key + '|painted-relief3' + (mapped ? '|stone' : '')
+  land.customProgramCacheKey = () => key + '|painted-relief4' + (mapped ? '|stone' : '')
   land.onBeforeCompile = (sh, renderer) => {
     prior.call(land, sh, renderer)
     sh.uniforms.reliefMarks = { value: marks }
@@ -106,10 +106,17 @@ float prNoise(vec2 p) {
       float baseL = max(dot(base,vec3(.2126,.7152,.0722)),.04);
       vec3 localStone = mix(stone,base*clamp(stoneL/baseL,.55,1.45),.30);
       float rockFade = 1.0 - smoothstep(260., 1600., viewDist);
-      float strataCoarse = sin(p.y * .55 + mass.r * 3.8 + rock.r * 2.2);
-      float strataFine = sin(p.y * 1.85 + tuft.r * 3.0);
+      // Tilt the beds across the cut and break them into buttresses. A
+      // vertical face needs a height coordinate to avoid stretching the grain.
+      float bedding = p.y + dot(p.xz, vec2(.085,-.052)) + 6. * mass.r + 2.4 * rock.r;
+      float strataCoarse = sin(bedding * .55);
+      float strataFine = sin(bedding * 1.85 + tuft.r * 3.0) * (1. - smoothstep(.44,1.8,footprint));
       float strataBand = smoothstep(-.15, .65, strataCoarse * .7 + strataFine * .3);
-      float crag = 1.0 - smoothstep(.0, .24, abs(prNoise(vec2((p.x + p.z) * .14, p.y * .045)) - .5));
+      float jointNoise = prNoise(vec2(dot(p.xz, vec2(.14,.099)), p.y * .045));
+      float crag = 1.0 - smoothstep(.0, .24, abs(jointNoise - .5));
+      float scarp = max(cliff, alpine * grade) * (1. - snow);
+      float joint = (1. - smoothstep(.008,.066,abs(jointNoise - .49))) * (1. - smoothstep(.4,2.,footprint));
+      float shelf = smoothstep(.45,.91,strataCoarse + .32 * strataFine + rock.b - .5);
       float ledge = smoothstep(.42, .85, rock.g) * (1.0 - crag * .65);
       vec3 rockTint = mix(vec3(.68, .74, .88), vec3(1.10, 1.04, .94), clamp(strataBand * .7 + ledge * .38, 0.0, 1.0));
       localStone *= mix(vec3(1.0), rockTint, rockFade * .88 + .12);
@@ -167,6 +174,18 @@ float prNoise(vec2 p) {
         relH += exposed * (facet * .42 + stripe * .32);
       }
       #endif
+      // Broken light along the lips of the beds, cool occlusion in the joints.
+      // Keep local mineral colours and let the existing lighting shade them.
+      float cut = scarp * rockFade * (.48 + .52 * shale);
+      dabs *= mix(vec3(1.), mix(vec3(.74,.80,.89), vec3(1.22,1.15,1.04), shelf)
+                   * (1. - .45 * joint), cut);
+      relH += cut * (.68 * shelf - .45 * joint);
+      // A patchwork of cooler sward and straw follows the ground, with
+      // fine tufts fading before they become smaller than a screen pixel.
+      float sward = grass * (1. - cliff) * (1. - snow) * (1. - distanceAir);
+      float straw = smoothstep(.42,.71,.46 * tuft.r + .30 * rock.b + .24 * grassTex);
+      vec3 pasture = mix(vec3(.55,.75,.86), vec3(1.1,.94,.71), straw);
+      dabs *= mix(vec3(1.), pasture * (.79 + .40 * grassTex), sward);
       float landLuma = dot(dabs, vec3(.2126,.7152,.0722));
       vec3 mineral = vec3(.89, .97, 1.06) * landLuma;
       dabs = mix(dabs, mineral, .14 * grass + .18 * rockMask + .24 * distanceAir);

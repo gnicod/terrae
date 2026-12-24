@@ -61,23 +61,28 @@ vec3 roadSheen(vec3 n) { vec3 hv = normalize(sunDirView + normalize(vViewPositio
  */
 const BRUSH_ASPHALT = `  if (id < 0.5) {
     // Brush patches run along the carriageway. Fade the narrow bands with distance.
-    float brush = (rpHash(floor(uv * vec2(2.6, 0.16))) - 0.5) * rsFade(uv, vec2(.4, 6.));
+    float brush = (rpNoise(uv * vec2(2.6, 0.16)) - 0.5) * rsFade(uv, vec2(.4, 6.));
     // Blend fine aggregate with a softer wash. A square grid of hash
     // samples alone reads like paving stones from the chase camera.
     float grain = (rpHash(floor(w * 39.0)) - 0.5) * rsFade(w, vec2(0.035)) * .42
       + (rpNoise(w * 3.7) - 0.5) * rsFade(w, vec2(.27)) * .55;
-    float wheel = smoothstep(0.04, 0.23, abs(abs(uv.x) - halfW * 0.52));
+    // Paired tyre paths follow the bend. Narrow lanes share one pair.
+    float wander = .24 * (rpNoise(w * .084) - .5);
+    float lane = halfW * .5 * smoothstep(2.0, 2.7, halfW);
+    float trackDist = abs(abs(abs(uv.x + wander) - lane) - min(.77, halfW * .43));
+    float polish = (1. - smoothstep(.045,.41,trackDist + brush * .13))
+      * rsFade(uv,vec2(.55,8.)) * (.68 + .32 * rpNoise(w * .28));
     // Occasional narrow resurfacing cuts, with a warmer feather of grit
     // where the asphalt meets the shoulder. Anchor them in road metres.
-    float station = uv.y / 13.0;
+    float station = uv.y / 19.0;
     float key = rpHash(vec2(floor(station), 3.2));
     float centre = (fract(key * 47.0) - 0.5) * halfW * 1.58;
     vec2 dist = abs(vec2(uv.x - centre, fract(station) - 0.5));
-    float seam = max(dist.x - 0.16 - key * 0.24, (dist.y - 0.18) * 13.0);
+    float seam = max(dist.x - .14 - fract(key * 29.) * .32, (dist.y - .053 - fract(key * 31.) * .09) * 19.);
     float edgeWidth = clamp(fwidth(uv.x) + fwidth(uv.y) * .08, .025, .24);
     float seal = (1.0 - smoothstep(-edgeWidth, edgeWidth, seam + grain * 0.065)) * step(0.77, key);
     float bead = (1.0 - smoothstep(.018, .018 + edgeWidth, abs(seam + brush * .07))) * step(.77, key);
-    // A repaired longitudinal split bends twice inside a 13 m panel.
+    // A repaired longitudinal split bends twice inside a 19 m panel.
     // Fade down to its pixel coverage before the centreline shimmers.
     float splitY = fract(station);
     float jog = abs(fract(uv.y * .83 + key) - .5) - .25;
@@ -86,7 +91,7 @@ const BRUSH_ASPHALT = `  if (id < 0.5) {
       * smoothstep(.14,.28,.6 - dist.y) * step(.54, key) * (1. - step(.74, key))
       * (1. - smoothstep(.026,.11,edgeWidth));
     // Faded aggregate catches the sun beside the darker repair seam.
-    float grit = (1.0 - wheel) * (.04 + .14 * grain);
+    float grit = (.085 + .17 * grain) * polish;
     float verge = smoothstep(halfW - 0.49, halfW, abs(uv.x) + 0.16 * brush + .084 * grain);
     float chipNear = 1.0 - smoothstep(10.0, 42.0, length(vViewPosition));
     float chipFade = rsFade(w, vec2(0.08)) * chipNear;
@@ -94,7 +99,7 @@ const BRUSH_ASPHALT = `  if (id < 0.5) {
       rsH = rpNoise(w * 11.0) * 0.65 + rpNoise(w * 23.0) * 0.35;
       rsBumpK = 0.28 * chipFade;
     }
-    vec3 base = asph * vec3(.98, .955, .835) * (0.95 + 0.05 * wheel + 0.058 * brush + grain * .22);
+    vec3 base = asph * vec3(.98, .955, .835) * (1.01 - .24 * polish + .10 * brush + grain * .35);
     return base * (1. - .16 * seal - .19 * bead + grit - .39 * crack)
       * mix(vec3(1.), vec3(.87,.83,.76) + grain * .26, verge);
   }`
@@ -201,12 +206,13 @@ if (vRoadUv.z < -2. && vSurf < 1.5) {
   float dust = rpHash(floor(vRoadW.xz * 12.)) - .5;
   float pebbles = dust * rsFade(vRoadW.xz, vec2(.11));
   float seam = smoothstep(.0,.15,side);
-  float verge = smoothstep(.30,.86,side + pebbles * .24);
+  float wash = rpNoise(vRoadW.xz * 1.4) - .5;
+  float verge = smoothstep(.21,.89,side + pebbles * .32 + wash * .64);
   float gutter = 1. - smoothstep(.008,.025 + spread,abs(side - .16));
   float transverse = min(fract(vRoadUv.y / 2.4),1. - fract(vRoadUv.y / 2.4)) * 2.4;
   float joint = (1. - smoothstep(.008,.024 + spread,transverse)) * rsFade(vRoadUv.xy,vec2(.26));
-  vec3 bank = mix(vec3(.74, .71, .66),vec3(.46,.53,.33),verge);
-  diffuseColor.rgb *= bank * (.68 + .32 * seam + .34 * pebbles - .21 * gutter - .18 * joint);
+  vec3 bank = mix(vec3(.74, .71, .66),vec3(.30,.39,.19),verge);
+  diffuseColor.rgb *= bank * (.59 + .32 * seam + .47 * pebbles + .32 * wash - .21 * gutter - .18 * joint);
   #ifdef RP_STONE
   if (vStone.x > .01) {
     float seamWidth = .06 + .24 * rpNoise(vRoadW.xz * 5.) + .06 * pebbles;
@@ -254,7 +260,7 @@ export function roadShading<M extends THREE.MeshLambertMaterial>(m: M, painted =
         '{ gl_FragColor.rgb *= roadTone(vRoadW.xz); gl_FragColor.rgb += roadSheen(normal) * (1.0 - rsMatte); if (vRoadUv.z > 0.0) { vec4 rw = roadWet(normal, vRoadW.xz); gl_FragColor.rgb = gl_FragColor.rgb * rw.x + rw.yzw * (1.0 - rsMatte); } }\n#include <dithering_fragment>',
       )
   }
-  m.customProgramCacheKey = () => painted ? 'fx-road9' : 'fx-road6'
+  m.customProgramCacheKey = () => painted ? 'fx-road10' : 'fx-road6'
   return m
 }
 

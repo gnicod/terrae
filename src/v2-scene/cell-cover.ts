@@ -175,7 +175,7 @@ export interface CellCover {
 
 const STEM = new THREE.Color('#4a7a34')
 const WHITE = new THREE.Color('#ffffff')
-const LEAF = new THREE.Color('#ffffff')
+const LEAF_ROOT = new THREE.Color('#9c9b82')
 
 /** A flower: a 0.55 m stem blade and a shallow petal fan, 4 triangles, open (seen from above and aside, the material is double sided) */
 export function flowerGeometry(): THREE.BufferGeometry {
@@ -199,16 +199,18 @@ export function flowerGeometry(): THREE.BufferGeometry {
   return g
 }
 
-/** A tuft: five blades of grass in a fan (v1's), white: takes the instance colour */
+/** A tuft: five narrow blades with a shaded base, tinted by the instance */
 export function tuftGeometry(): THREE.BufferGeometry {
   const p: number[] = []
   const c: number[] = []
   for (let b = 0; b < 5; b++) {
-    const a = b * 1.26
-    const dx = Math.cos(a) * 0.08
-    const dz = Math.sin(a) * 0.08
-    p.push(-dx, 0, -dz, dx, 0, dz, Math.cos(a + 1.2) * 0.14, 0.34 + (b % 2) * 0.12, Math.sin(a + 1.2) * 0.14)
-    for (let i = 0; i < 3; i++) c.push(LEAF.r, LEAF.g, LEAF.b)
+    const a = b * 2.4
+    const width = .024 + .007 * (b % 3)
+    const dx = Math.cos(a) * width, dz = Math.sin(a) * width
+    const x = Math.sin(a) * .057, z = -Math.cos(a) * .057
+    p.push(x - dx, 0, z - dz, x + dx, 0, z + dz, x * 2.6 + .055, .23 + (b * 3 % 5) * .048, z * 2.6)
+    for (let i = 0; i < 2; i++) c.push(LEAF_ROOT.r, LEAF_ROOT.g, LEAF_ROOT.b)
+    c.push(1, .97, .78)
   }
   const g = new THREE.BufferGeometry()
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3))

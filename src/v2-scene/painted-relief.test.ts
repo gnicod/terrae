@@ -10,6 +10,8 @@ it('shares a brush atlas across cell swaps and releases it after the last materi
     expect(m.flatShading).toBe(false)
     expect(shader.vertexShader).toContain('vRelief = vec4(position')
     expect(shader.fragmentShader).toContain('texture2D(reliefMarks')
+    expect(shader.fragmentShader).toContain('float bedding =')
+    expect(shader.fragmentShader).toContain('float sward =')
     return { m, tex: shader.uniforms.reliefMarks.value }
   }
   const a = compile(), b = compile()

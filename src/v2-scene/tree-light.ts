@@ -110,6 +110,12 @@ export function crownLight<M extends THREE.Material>(m: M, mode: 'tree' | 'card'
   float cwLeafK = smoothstep(-0.65, 0.65, cwLeaf);
   vec3 cwWarm = vec3(1.13, 1.11, 0.88);
   vec3 cwCool = vec3(0.76, 0.89, 0.90);
+  // Compress the strongest greens in linear light. Keep the same tint on
+  // distant cards and close crowns, leaving bark, blossom and snow alone.
+  float cwGreen = smoothstep(.02,.12,diffuseColor.g - max(diffuseColor.r, diffuseColor.b));
+  float cwValue = dot(diffuseColor.rgb, vec3(.2126,.7152,.0722));
+  vec3 cwNeedles = mix(vec3(.39,.66,.63), vec3(.88,.96,.58), cwLeafK);
+  diffuseColor.rgb = mix(diffuseColor.rgb, cwValue * cwNeedles, .69 * cwGreen);
   diffuseColor.rgb *= mix(cwCool, cwWarm, cwLeafK * 0.72 + 0.14);
 }`)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + flat + (airOff() ? CROWN_LIGHT.wrap(n) : ''))
@@ -126,6 +132,6 @@ export function crownLight<M extends THREE.Material>(m: M, mode: 'tree' | 'card'
 #endif
 #include <fog_fragment>`)
   }
-  m.customProgramCacheKey = () => prevKey + '-crown' + mode + 't' + (airOff() ? '' : 'a') + (graded ? 'g' : '')
+  m.customProgramCacheKey = () => prevKey + '-crown2' + mode + 't' + (airOff() ? '' : 'a') + (graded ? 'g' : '')
   return m
 }

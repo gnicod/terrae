@@ -20,7 +20,7 @@ export function paintedRelief<M extends THREE.MeshLambertMaterial>(land: M, mapp
   land.addEventListener('dispose', release)
   const prior = land.onBeforeCompile
   const key = land.customProgramCacheKey()
-  land.customProgramCacheKey = () => key + '|painted-relief4' + (mapped ? '|stone' : '')
+  land.customProgramCacheKey = () => key + '|painted-relief5' + (mapped ? '|stone' : '')
   land.onBeforeCompile = (sh, renderer) => {
     prior.call(land, sh, renderer)
     sh.uniforms.reliefMarks = { value: marks }
@@ -137,10 +137,11 @@ float prNoise(vec2 p) {
       dabs *= (.88 + .23 * patchLight) * (.96 + .36 * (tuft.b - .5) + .24 * (tuft.a - .5) + .20 * (rock.b - .5));
       // Close-range micro-detail & procedural height for crisp directional bump
       float nearK = 1. - smoothstep(14., 85., viewDist);
-      float microVar = 0.0;
+      float flakes = .5;
       if (nearK > .005) {
-        vec4 micro = texture2D(reliefMarks, p.xz * .24 + vec2(.17, -.23));
-        microVar = (micro.a - .5) * .26 + (micro.b - .5) * .16;
+        vec4 micro = texture2D(reliefMarks, p.xz * .24 + vec2(.11,-.16) * p.y);
+        flakes = micro.g;
+        float microVar = (micro.a - .5) * .26 + (micro.b - .5) * .16;
         dabs *= 1. + microVar * nearK * (1. - snow * .65);
         relGrad += vec2(micro.b - .5, micro.a - .5) * (.09 * nearK);
       }
@@ -186,6 +187,20 @@ float prNoise(vec2 p) {
       float straw = smoothstep(.42,.71,.46 * tuft.r + .30 * rock.b + .24 * grassTex);
       vec3 pasture = mix(vec3(.55,.75,.86), vec3(1.1,.94,.71), straw);
       dabs *= mix(vec3(1.), pasture * (.79 + .40 * grassTex), sward);
+      // Loose stone accumulates on sloping ground below bare faces. Break up
+      // the edge at two scales and keep level fields, forest and snow clear.
+      float apron = smoothstep(.032,.13,vRelief.w) * (1. - smoothstep(.22,.38,vRelief.w));
+      float debris = smoothstep(.41,.64,.46 * rock.r + .29 * mass.g + .25 * tuft.r);
+      float talus = apron * alpine * (1. - belt * grove) * (1. - snow)
+                  * mix(.18,1.,debris) * (1. - .76 * distanceAir);
+      // The atlas green channel already encodes angular faces. Sample it
+      // in map metres, with a height offset to carry fragments up the bank.
+      float rubble = (flakes - .5) * nearK * (1. - smoothstep(.035,.21,footprint))
+                   + (tuft.g - .5) * (1. - smoothstep(.23,1.3,footprint));
+      talus = max(talus, .65 * cut);
+      vec3 scree = localStone * mix(vec3(.58,.64,.75), vec3(1.24,1.13,.97), rock.g);
+      dabs = mix(dabs, scree * (1. + .86 * rubble), .78 * talus);
+      relH += talus * rubble * .38;
       float landLuma = dot(dabs, vec3(.2126,.7152,.0722));
       vec3 mineral = vec3(.89, .97, 1.06) * landLuma;
       dabs = mix(dabs, mineral, .14 * grass + .18 * rockMask + .24 * distanceAir);

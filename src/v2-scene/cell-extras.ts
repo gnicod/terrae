@@ -1071,8 +1071,7 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
       if (props.tris + hp.p.length / 9 >= limit) break
       for (const e of batch) {
         if (!e.line) continue
-        const t = hedgeStrip(hp, e.line, groundY, hedgeOk, owns, seed)
-        if (t) hedgeM += e.line.length ? Math.round(t / 4) : 0
+        hedgeStrip(hp, e.line, groundY, hedgeOk, owns, seed, { onLength: m => { hedgeM += Math.round(m) } })
       }
       drawn += batch.length
       yield

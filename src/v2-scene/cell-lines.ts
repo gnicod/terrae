@@ -250,8 +250,9 @@ function layFence(acc: LineAcc, run: LineRun, env: LayEnv): Laid {
 export function layRun(acc: LineAcc, run: LineRun, env: LayEnv): Laid & { kind: LineKind } {
   let r: Laid
   if (run.kind === 'hedge') {
-    const t = hedgeStrip(acc, run.pts, env.groundY, env.ok, env.owns, run.key, { h0: run.h, h1: run.h + 0.4, col: env.pal.hedge, top: env.pal.hedgeTop, far: run.far })
-    r = { tris: t, metres: t / (run.far ? 1.4 : 4) }
+    let metres = 0
+    const t = hedgeStrip(acc, run.pts, env.groundY, env.ok, env.owns, run.key, { h0: run.h, h1: run.h + 0.4, col: env.pal.hedge, top: env.pal.hedgeTop, far: run.far, onLength: m => { metres = m } })
+    r = { tris: t, metres }
   } else if (run.kind === 'fence') r = layFence(acc, run, env)
   else r = layWall(acc, run, env, run.kind === 'stoneline')
   return { ...r, kind: run.kind }

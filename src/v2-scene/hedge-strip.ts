@@ -16,10 +16,13 @@ export interface HedgeOpts {
   top?: THREE.Color
   /** F4 S size: 3 m steps, the two faces meet in a ridge (no top face) */
   far?: boolean
+  /** Report accepted length independently of end-cap geometry. */
+  onLength?: (metres: number) => void
 }
 
 export function hedgeStrip(acc: { p: number[]; c: number[] }, line: ReadonlyArray<readonly [number, number]>, groundY: (x: number, z: number) => number, ok: (x: number, y: number, z: number) => boolean, owns: (x: number, z: number) => boolean, seed: number, opts: HedgeOpts = {}): number {
   let tris = 0
+  let metres = 0
   const far = !!opts.far
   const STEP = far ? 3 : 1.5
   const W = HEDGE_HALF_W
@@ -39,14 +42,18 @@ export function hedgeStrip(acc: { p: number[]; c: number[] }, line: ReadonlyArra
     const wx = -uz
     const wz = ux
     const n = Math.max(1, Math.round(len / STEP))
-    let prev: { x: number; z: number; y: number; h: number } | null = null
+    let prev: { x: number; z: number; y: number; h: number; fullness: number } | null = null
+    let closeEnd: (() => void) | undefined
     for (let q = 0; q <= n; q++) {
       const x = ax + (ux * len * q) / n
       const z = az + (uz * len * q) / n
       const y = groundY(x, z)
       const h = h0 + rnd() * hSpan
-      const cur = { x, z, y, h }
+      // Keep the same seeded sequence through clipped and unowned spans.
+      const fullness = .5 + .5 * Math.sin(x * 2.71 + z * 1.91 + seed % 113)
+      const cur = { x, z, y, h, fullness }
       if (prev && owns((prev.x + x) / 2, (prev.z + z) / 2) && ok(x, y, z) && ok(prev.x, prev.y, prev.z)) {
+        metres += len / n
         const A = prev
         const B = cur
         const v = (p: typeof A, o: number, up: number): [number, number, number] => [p.x + wx * o, p.y - 0.1 + up * p.h, p.z + wz * o]
@@ -60,13 +67,37 @@ export function hedgeStrip(acc: { p: number[]; c: number[] }, line: ReadonlyArra
           quad(v(A, -W, 0), v(B, -W, 0), v(B, 0, 1), v(A, 0, 1), colA)
           quad(v(A, 0, 1), v(B, 0, 1), v(B, W, 0), v(A, W, 0), colTop)
         } else {
-          quad(v(A, -W, 0), v(B, -W, 0), v(B, -W * 0.8, 1), v(A, -W * 0.8, 1), colA)
-          quad(v(A, -W * 0.8, 1), v(B, -W * 0.8, 1), v(B, W * 0.8, 1), v(A, W * 0.8, 1), colTop)
-          quad(v(A, W * 0.8, 1), v(B, W * 0.8, 1), v(B, W, 0), v(A, W, 0), colA)
+          // A tapered, uneven crown and shaded feet break up the flat strip.
+          // Reuse each profile on the next span to avoid cracks in the canopy.
+          const profile = (p: typeof A) => {
+            const w = W * (.49 + .34 * p.fullness)
+            return [v(p, -W, 0), v(p, -w, .79 + .18 * p.fullness),
+                    v(p, w, 1. - .18 * p.fullness), v(p, W, 0)]
+          }
+          const left = profile(A), right = profile(B)
+          const face = (a: typeof left, b: typeof left, side: number, light: number) => {
+            for (const point of [a[side], b[side], b[side+1], a[side], b[side+1], a[side+1]]) {
+              acc.p.push(...point)
+              const foot = point === a[0] || point === b[0] || point === a[3] || point === b[3]
+              const col = foot ? colA : colTop
+              const scale = foot ? .38 : light
+              acc.c.push(col.r * scale, col.g * scale, col.b * scale)
+            }
+            tris += 2
+          }
+          const light = .81 + .47 * cur.fullness
+          for (let side = 0; side < 3; side++) face(left, right, side, side === 1 ? light : light * .86)
+          if (!closeEnd) quad(left[0], left[1], left[2], left[3], colA)
+          closeEnd = () => quad(right[3], right[2], right[1], right[0], colA)
         }
+      } else if (closeEnd) {
+        closeEnd()
+        closeEnd = undefined
       }
       prev = cur
     }
+    closeEnd?.()
   }
+  opts.onLength?.(metres)
   return tris
 }

@@ -1,7 +1,12 @@
 import * as THREE from 'three'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { setEngineDebug } from '../engine/debug'
 import { CREASE_VALUE, FACET_STEP, FACET_TONE, ROCK_NY, facetCell, facetHash, facetNormal, facetTone, isRockFacet, quantiseNormal } from './paper-facets'
 import { facetsOff, paperTerrain, shadeTerrain } from './terrain-look'
+
+// This suite exercises the optional faceted terrain path.
+beforeEach(() => { setEngineDebug({ paintedRelief: false }) })
+afterEach(() => { setEngineDebug(null) })
 
 const unit = (x: number, y: number, z: number): [number, number, number] => {
   const l = Math.hypot(x, y, z)

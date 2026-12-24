@@ -19,9 +19,9 @@ Use `npm run build:showcase` to generate `showcase/dist/`. Serve that directory 
 
 ## Use Terrae in another project
 
-Download the package archive from [releases](https://github.com/gnicod/terrae/releases) or build one with `npm pack` after installing dependencies. For v0.3.0, run this in the consuming project with the release archive in its root.
+Download the package archive from [releases](https://github.com/gnicod/terrae/releases) or build one with `npm pack` after installing dependencies. For v0.4.0, run this in the consuming project with the release archive in its root.
 
-    npm install ./terrae-engine-0.3.0.tgz three@^0.186.1
+    npm install ./terrae-engine-0.4.0.tgz three@^0.186.1
     npm install -D @types/three@^0.186.0
 
 Use a bundler with TypeScript, JSON and module worker support. Keep a single copy of Three.js. In Vite, add `'@terrae/engine'` to `optimizeDeps.exclude` so workers pass through Vite's normal transform.
@@ -32,8 +32,9 @@ Use a bundler with TypeScript, JSON and module worker support. Keep a single cop
 | Use generated trees and procedural colours | [Scene kit](scene-kit.ts) |
 | Build a streamed world with your own controller | [Engine](index.ts) and [controller contract](src/v2-scene/controller.ts) |
 | Connect maps and elevation | [Sources](sources.ts) and [data endpoints](src/engine/endpoints.ts) |
+| Stream regional roads or use saved PMTiles | [Regional packs](ARCHITECTURE.md#regional-pmtiles) and [PMTiles API](pmtiles.ts) |
 | Package model geometry | [Content](content.ts) and [Vite plugin](vite.ts) |
 
 [Architecture and examples](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Attribution](NOTICE.md)
 
-Original code and project-generated geometry are AGPL-3.0-only. Applications supply their own licensed geographic data. [RidePlanner](https://github.com/gnicod/rideplanner) is one consumer and owns its cycling systems and fictional worlds.
+Original code and project-generated geometry are AGPL-3.0-only. Applications supply their own licensed geographic data. [RidePlanner](https://github.com/gnicod/rideplanner-app) is one consumer and owns its cycling systems and fictional worlds.

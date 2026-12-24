@@ -24,7 +24,7 @@ import { WaterRegistry } from '../v2/water-registry'
 import { bridgeOverWater } from '../v2/water-bridges'
 import { makeWaterV2, isWaterV2 } from './water-v2'
 import { beachWeights, prepareWater, waterGeometry, SHORE_CLEAR_M, type CellWater } from './cell-water'
-import { RIVERBED_CODE } from '../shared-scene/world-chunk'
+import { RIVERBED_CODE, SHORE_CODE } from '../shared-scene/world-chunk'
 import { mottle } from '../v2/water-paint'
 import { RASTER_PX } from '../shared-scene/mvt-decode'
 import type { BuildCtx, CellBuilder } from './cell-stream'
@@ -46,7 +46,8 @@ import { poolsOn } from './l2-switches'
 import { SPECIES } from '../shared/trees'
 import type { GroundData } from './ground-sources'
 import type { GroundLookHandle } from './ground-look'
-import { buildCellVegetation, forestAsk, nearTreesWant, woodScale, CARD_TRIS, CARDS_R0, FULL_TREE_TRIS, TREES_FULL_R0, type CellVegetationInfo, type VegetationResult } from './cell-vegetation'
+import { stoneAttribute, stonePainter } from './exposed-stone'
+import { rasterProbe, tileAffine, buildCellVegetation, forestAsk, nearTreesWant, woodScale, CARD_TRIS, CARDS_R0, FULL_TREE_TRIS, TREES_FULL_R0, type CellVegetationInfo, type VegetationResult } from './cell-vegetation'
 import { createTreeMats, type TreeMats } from './cell-trees'
 import { shadeTerrain } from './terrain-look'
 import { followMorph, morphAttributes, outgoingTerrain, withGeomorph, type CellMorph } from './geomorph'
@@ -59,7 +60,7 @@ import { coverSplit, kitDensityOf, KIT_TRIS_PER_M } from '../v2/verge-kit'
 import { vergeOff } from './verge-kit'
 import { SKIRT_TRIS_PER_M } from '../v2/forest-skirt'
 import { grovesOff } from './groves'
-import { hillsideCards } from './hillside'
+import { hillsideCards, mountainCards } from './hillside'
 import { linesCapFor } from '../v2/field-lines'
 import { linesOff } from './cell-lines'
 import { bankPitchFor, planBankPoints } from '../v2/cell-banks'
@@ -338,6 +339,7 @@ export function roadPaintSamples(geometry: DetailGeometry, parcels: boolean) {
 
 /** J12: the session's extras feeds, and whether the detail tier is lean (shorter reaches, fewer rails and posts) */
 export interface CellExtrasWiring {
+  detailWalls?: boolean
   data: ExtrasData
   lean?: boolean
 }
@@ -614,6 +616,9 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     // The slope the colour reads (P3, v1's colorizeSteps nyAt): beside our own road the banks stay grass, no scree band, unless
     // they are a real cut face (steeper than ny 0.62)
     const nys = new Float32Array(n)
+    const stone = stoneAttribute(n)
+    const paintStone = ground && stonePainter(ground, ctx.proj.toLngLat)
+    let paintMargins: (() => Steps<void>) | undefined
     // F2: rock faces (> 35 degrees) and the scree fans below them, near the roads, over the ground look's colour
     let bankPaint: BankPaint | null = null
     if (ground && field && ring === 0 && !banksOff() && bankPitch > 0) {
@@ -644,6 +649,8 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       stepLabel.now = 'beach'
       beachW = yield* beachWeights(cw, plan.xz, shape.position, n)
     }
+    const lakes = ring === 0 ? cw?.bodies.filter(b => !b.sea) : undefined
+    const shoreAnchors: [number, number][] = []
     const beachTmp = new THREE.Color()
     const beachInto = (out: THREE.Color, x: number, z: number, w: number) => {
       const bc = ground!.look.groundLookAt(x, z).beach
@@ -686,7 +693,19 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
         const river = cw.riverIndex.nearest(x, z)
         if (river && (code === GROUND_CODE.water || river.d <= river.half + 2.7 && (code === 0 || code === GROUND_CODE.grass))) code = RIVERBED_CODE
       }
+      // A lake carries its own water mesh. Shade the first dry triangles
+      // with shingle, including the submerged end of a shoreline triangle.
+      if (lakes?.length && (code === GROUND_CODE.water || plan.kind[i] === VERTEX_SHORE && code !== BUILDING_CODE)) {
+        const y = shape.position[3 * i + 1]
+        for (const lake of lakes) {
+          if (Math.abs(y - lake.level) > 6 || !Number.isFinite(lake.shape.shoreDist(x, z, 12))) continue
+          code = SHORE_CODE
+          if (plan.kind[i] === VERTEX_SHORE && y > lake.level && shoreAnchors.length < 1500) shoreAnchors.push([x, z])
+          break
+        }
+      }
       codes[i] = code
+      paintStone?.(stone, i, x, shape.position[3 * i + 1], z, shape.normal[3 * i + 1], shape.normal[3 * i + 2], code, beachW?.[i])
       let ny = shape.normal[3 * i + 1]
       if (roadSide && ny < SCREE_FREE_NY && ny > CUT_FACE_NY && roadSide(x, z, SCREE_FREE_M) < SCREE_FREE_M) ny = SCREE_FREE_NY + 0.01
       nys[i] = ny
@@ -717,6 +736,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     // L1: the mown verge along the drawn roads (R0 measures it, R1 is painted and far from the rider: zeros keep the attribute bound)
     stepLabel.now = 'mown band'
     const weights = (yield* wait(verge)) ?? (roads.length ? yield* mownSteps(plan.xz, roads) : new Uint8Array(n))
+    g.setAttribute('aStone', stone)
     g.setAttribute('aMown', new THREE.BufferAttribute(weights, 1, true))
     yield
     stepLabel.now = 'forest floor'
@@ -810,6 +830,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       if (!parts.length) mesh.visible = false
     }
     if (ground) {
+      const stoneAttr = g.getAttribute('aStone') as THREE.BufferAttribute
       const colourAttr = g.getAttribute('color') as THREE.BufferAttribute
       const repaint: CellRepaint = {
         stamp: paintedAt,
@@ -824,6 +845,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
               yield
               t = performance.now()
             }
+            paintStone?.(stoneAttr, i, pos.getX(i), pos.getY(i), pos.getZ(i), nor.getY(i), nor.getZ(i), codes[i], beachW?.[i])
             ground.look.colourAt(TMP, pos.getY(i), nys[i], nor.getZ(i), pos.getX(i), pos.getZ(i), codes[i])
             if (bankPaint && (bankPaint.rock[i] > 0 || bankPaint.fan[i] > 0)) paintBank(TMP, ground.look.groundLookAt(pos.getX(i), pos.getZ(i)).rock, ground.look.mixAt(pos.getX(i), pos.getZ(i)).a === 'canary-volcanic', codes[i], bankPaint.rock[i], bankPaint.fan[i])
             if (mount) mountInto(i, pos.getY(i), nor.getZ(i), pos.getX(i), pos.getZ(i), codes[i])
@@ -834,6 +856,8 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
           }
           repaintOpenings?.()
           colourAttr.needsUpdate = true
+          stoneAttr.needsUpdate = true
+          if (paintMargins) yield* paintMargins()
           // S7b: the parcels' tones follow the season and the biome grids too
           if (parcelRaster && parcelGrid && parcels) {
             stepLabel.now = 'parcel repaint'
@@ -919,6 +943,25 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       const follow = !!morph && ((opts.buildings !== false && data.mvtOk) || !!treeMats)
       const roads = yield* buildRoadMesh(lines, bounds, follow ? morphRoadMaterial() : shared.road, farWays, toe, opts.budget?.route?.())
       if (roads) {
+        const rg = roads.geometry
+        const pos = rg.getAttribute('position')
+        const uv = rg.getAttribute('aRoad')
+        const surface = rg.getAttribute('aSurf')
+        const margins = stoneAttribute(pos.count)
+        rg.setAttribute('aStone', margins)
+        if (paintStone) {
+          const osm = rasterProbe(data, tileAffine(cell, ctx))
+          paintMargins = function* () {
+            for (let i = 0; i < pos.count; i++) {
+              if (i && i % 2048 === 0) yield
+              if (uv.getZ(i) >= -2 || surface.getX(i) >= 1.5) continue
+              const x = pos.getX(i), z = pos.getZ(i)
+              paintStone(margins, i, x, pos.getY(i), z, 1, 0, osm(x, z))
+            }
+            margins.needsUpdate = true
+          }
+          yield* paintMargins()
+        }
         group.add(roads)
         yield* indexGroundMesh(mesh)
         yield* indexGroundMesh(roads)
@@ -948,6 +991,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     const hillCards = ring === 0 && treeMats && data.mvtOk && !grovesOff()
       ? hillsideCards(geometry.treeDensity)
       : 0
+    const mountain = treeMats && data.mvtOk && !grovesOff() ? mountainCards(geometry.treeDensity, bounds, drawn) : 0
     let flowerAsk0 = 0
     let coverShare: { open: number; kit: number } | null = null
     let routeGaps: Array<{ sx: number[]; sz: number[]; cls?: ProfileClass }> = []
@@ -997,7 +1041,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       if (lifeMat && lines.length && geometry.lifeDensity > 0) {
         groveCap = Math.round(Math.min(1.4, geometry.lifeDensity) * (runs?.length ? 112 : 24))
       }
-      const fixed = hillCards * 4 + groveCap * 32 + terrainTris + (group.userData.roads ? meshTris(group.userData.roads as THREE.Mesh) : 0) + ((group.userData.water as CellWaterInfo | undefined)?.tris ?? 0) + structPlan.want + lineEst
+      const fixed = (hillCards + mountain) * 4 + groveCap * 32 + terrainTris + (group.userData.roads ? meshTris(group.userData.roads as THREE.Mesh) : 0) + ((group.userData.water as CellWaterInfo | undefined)?.tris ?? 0) + structPlan.want + lineEst
       const d = geometry.treeDensity
       const footprints = data.mvtOk ? data.mvt.buildings.length : 0
       bplan = opts.budget.ledger.plan(cellKey(cell), {
@@ -1057,7 +1101,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     // Trees (R0: full instanced trees near the roads and cards beyond; R1: cards), by landcover, clear of roads, houses and water
     if (treeMats && sampler) {
       const vacc = { ms: 0, max: 0, maxAt: '', by: {} as Record<string, number> }
-      vegetation = yield* timed(buildCellVegetation({ data, cell, ring, ctx, lines, field, sampler, water: cw ? registry : null, reuse, mats: treeMats, geometry, allow: bplan?.mix.trees, hillCards, ground,
+      vegetation = yield* timed(buildCellVegetation({ data, cell, ring, ctx, lines, field, sampler, water: cw ? registry : null, reuse, mats: treeMats, geometry, allow: bplan?.mix.trees, hillCards, mountain, shoreAnchors, ground,
         route: ring === 0 && opts.budget?.routeDist && nearTrees > 0
           ? { dist: opts.budget.routeDist, full: bplan ? Math.min(nearTrees, Math.floor(bplan.near.trees / FULL_TREE_TRIS)) : nearTrees, wood, gaps: routeGaps }
           : undefined,
@@ -1162,7 +1206,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     if (ring === 0 && opts.extras && extrasMats && sampler) {
       const xacc = { ms: 0, max: 0, maxAt: '', by: {} as Record<string, number> }
       const ex = yield* timed(
-        buildCellExtras({ data, cell, ctx, lines, net, field, sampler, water: cw ? registry : null, reuse, feed: opts.extras.data, routeDist: opts.budget?.routeDist, route: opts.budget?.route, houseMat: shared.house, mats: extrasMats, lean: opts.extras.lean ?? false, allow: bplan ? bplan.mix.extras : DEFAULT_ALLOW, near: bplan ? splitNear(bplan.near.extras, nearExtras) : undefined, runs, look: ground?.look, lineTail: { ok: () => !!group.userData.buildingsMesh, sphere: () => { const bm = group.userData.buildingsMesh as THREE.Mesh | undefined; if (!bm) return null; if (!bm.geometry.boundingSphere) bm.geometry.computeBoundingSphere(); return bm.geometry.boundingSphere }, attach: (p, c, keep) => { const bm = group.userData.buildingsMesh as THREE.Mesh | undefined; if (!bm) return false; const lod = appendToBuildings(bm, p, c); if (lod) group.userData.bldLod = lod; if (keep) bm.geometry.boundingSphere = keep; return true } }, landLines: { capTris: lineBudget, density: geometry.terrainDensity } }),
+        buildCellExtras({ detailWalls: opts.extras.detailWalls, data, cell, ctx, lines, net, field, sampler, water: cw ? registry : null, reuse, feed: opts.extras.data, routeDist: opts.budget?.routeDist, route: opts.budget?.route, houseMat: shared.house, mats: extrasMats, lean: opts.extras.lean ?? false, allow: bplan ? bplan.mix.extras : DEFAULT_ALLOW, near: bplan ? splitNear(bplan.near.extras, nearExtras) : undefined, runs, look: ground?.look, lineTail: { ok: () => !!group.userData.buildingsMesh, sphere: () => { const bm = group.userData.buildingsMesh as THREE.Mesh | undefined; if (!bm) return null; if (!bm.geometry.boundingSphere) bm.geometry.computeBoundingSphere(); return bm.geometry.boundingSphere }, attach: (p, c, keep) => { const bm = group.userData.buildingsMesh as THREE.Mesh | undefined; if (!bm) return false; const lod = appendToBuildings(bm, p, c); if (lod) group.userData.bldLod = lod; if (keep) bm.geometry.boundingSphere = keep; return true } }, landLines: { capTris: lineBudget, density: geometry.terrainDensity } }),
         xacc,
       )
       group.add(ex.group)
@@ -1179,6 +1223,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       group.userData.extras = Object.assign(info, { maxPieceMs: +xacc.max.toFixed(1), maxPieceAt: xacc.maxAt }) satisfies CellExtrasInfo & { maxPieceMs: number; maxPieceAt: string }
       group.userData.lines = info.lines
       group.userData.smudges = info.smudges
+      if (ex.group.userData.wallBays) group.userData.wallBays = ex.group.userData.wallBays
       if (ex.group.userData.lamps) group.userData.lamps = ex.group.userData.lamps
       group.userData.railPieces = ex.pieces
       group.userData.railSignals = ex.signals

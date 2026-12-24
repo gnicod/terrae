@@ -15,6 +15,7 @@
 import * as THREE from 'three'
 import { facadeDecl, FACADE_FRAG_GLSL, FACADE_VERT_GLSL } from './facade'
 import { nightOff } from './night-flag'
+import { WALL_LIGHT } from './wall-detail'
 import { engineDebug } from '../engine/debug'
 
 /** ?w3dfarwin=off with the dev hooks on: the plain box stays blank beyond the twins' band */
@@ -150,8 +151,10 @@ export function farWindows<M extends THREE.MeshLambertMaterial>(m: M, facade = f
       prev.call(m, sh, r)
       sh.vertexShader = 'attribute vec4 aWin;\nvarying vec4 vWin;\nflat varying vec4 vFac;\nflat varying vec4 vFax;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${FACADE_VERT_GLSL}`)
       sh.fragmentShader = `varying vec4 vWin;\nflat varying vec4 vFac;\nflat varying vec4 vFax;\n${facadeDecl()}\n` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>\n${sp(FACADE_FRAG_GLSL)}`)
+      sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `if (vWin.w < -.5) ${WALL_LIGHT}
+#include <opaque_fragment>`)
     }
-    m.customProgramCacheKey = () => prevKey + '|farwin|facade|stone' + (night ? '|n' : '')
+    m.customProgramCacheKey = () => prevKey + '|farwin|facade|stone2' + (night ? '|n' : '')
     return m
   }
   m.onBeforeCompile = (sh, r) => {

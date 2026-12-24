@@ -237,6 +237,9 @@ export interface FloraOptions {
   gardens?: { houses: readonly { rect: Rect }[]; cap: number }
   /** Coherent meadow patches shared with terrain paint. Only detailed cells have full clearance data. */
   hillside?: (x: number, z: number) => number
+  /** Group distant silhouettes into stands across mountainous cells. */
+  mountain?: boolean
+  shoreAnchors?: readonly [number, number][]
   /** F3: open-ground trees stand in groves (default on); false = today's lone trees (?w3dgroves=off) */
   groves?: boolean
 }
@@ -771,11 +774,14 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
   if (groves && o.hillside && o.density > 0) {
     const roll = rng(o.seed ^ 0x6d4f32b1)
     const fullLimit = fullW + Math.max(0, o.fullCap - fullW) * .45
-    const share = o.fullCap ? .8 : .38
+    const share = o.mountain ? .82 : o.fullCap ? .8 : .38
     const cardLimit = stats.cards + Math.floor(Math.max(0, o.cardCap - stats.cards) * share)
     const attempts = Math.min(o.fullCap ? 1600 : 520, Math.round(area * Math.min(2, o.density) / 2400))
     const natural = (x: number, z: number) => {
       const { osm, wc, cover: kind } = cover(x, z)
+      if (o.mountain && kind === 'forest' && (osm === 0 || osm === OSM_WOOD || osm === OSM_GRASS)) {
+        return wc === 0 || wc === WC.tree || wc === WC.grass || wc === WC.shrub
+      }
       if (osm !== OSM_GRASS && osm !== 0) return false
       if (wc !== 0 && wc !== WC.grass && wc !== WC.shrub) return false
       return (osm !== 0 || wc !== 0 || p.osmOk) && (kind === 'open' || kind === 'scrub')
@@ -783,30 +789,35 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
     for (let i = 0; i < attempts; i++) {
       if (fullW >= fullLimit && stats.cards >= cardLimit) break
       if (i % 12 === 0) yield* slice()
-      // Half the groups follow V1's 700 m corridor, biased to its inner slopes.
-      const anchor = i % 2 && anchors.length ? anchors[Math.floor(roll() * anchors.length)] : null
-      const radius = anchor ? 45 + roll() ** 1.6 * 655 : 0
+      // Try a third of mountain stands near the lake. The same ground,
+      // water and clearance tests still apply to every candidate.
+      const bank = o.mountain && i % 3 === 0 && o.shoreAnchors?.length
+        ? o.shoreAnchors[Math.floor(roll() * o.shoreAnchors.length)] : null
+      const anchor = bank ?? (i % 2 && anchors.length ? anchors[Math.floor(roll() * anchors.length)] : null)
+      const radius = bank ? 18 + roll() * 62 : anchor ? 45 + roll() ** 1.6 * 655 : 0
       const bearing = roll() * Math.PI * 2
       const x = anchor ? anchor[0] + radius * Math.cos(bearing) : b.minX + roll() * (b.maxX - b.minX)
       const z = anchor ? anchor[1] + radius * Math.sin(bearing) : b.minZ + roll() * (b.maxZ - b.minZ)
       if (!inside(x, z) || !natural(x, z) || thinned(x, z)) continue
       const d = p.roadDist(x, z)
-      if (d < 26 || (d > 700 && o.fullCap > 0)) continue
+      if (d < 26 || (!o.mountain && d > 700 && o.fullCap > 0)) continue
       const patch = o.hillside(x, z)
       const mapped = p.osmCode(x, z) || p.wcAt(x, z)
       if (roll() > patch * (mapped ? 1 : .65)) continue
       const reg = p.region(x, z)
       const setting = scrubMix(reg) ? 'scrub' : 'forest'
       const family = roll()
-      const n = 5 + Math.floor(roll() * 9)
+      // Larger, ragged stands at distance, with gaps between the groups.
+      const stand = o.mountain && d > 120
+      const n = stand ? 14 + Math.floor(roll() * 21) : 5 + Math.floor(roll() * 9)
       const angle = roll() * Math.PI
       const dx = Math.cos(angle)
       const dz = Math.sin(angle)
       let group = 0
       for (let j = 0; j < n; j++) {
         // Uneven lines of related trees, with lower crowns at the ends.
-        const along = (j - (n - 1) / 2) * 4.8
-        const across = (roll() - .5) * 17
+        const along = (j - (n - 1) / 2) * (stand ? 3.8 : 4.8)
+        const across = (roll() - .5) * (stand ? 38 : 17)
         const gx = x + dx * along - dz * across
         const gz = z + dz * along + dx * across
         stats.tries++
@@ -818,7 +829,7 @@ export function* placeTrees(p: FloraProbes, lines: readonly VergeLine[], o: Flor
         const y = p.groundY(gx, gz)
         if (y > TREE_LINE_M - roll() * ALT_JITTER || !slopeOk(p, gx, gz)) continue
         const sp = pickSpecies(reg, y, j % 4 === 3 ? roll() : family, setting, p.leafAt(gx, gz) || undefined)
-        const sc = (.94 + roll() * .53) * (1 - Math.abs(along) * .011)
+        const sc = stand ? (1.1 + roll() * .85) * (1 - Math.abs(along) * .005) : (.94 + roll() * .53) * (1 - Math.abs(along) * .011)
         if (full && fullW + (o.weight?.(sp) ?? 1) > fullLimit) continue
         if (!standOk(p, gx, y, gz, sp, sc, rej, !full)) continue
         if (!group) stats.groves = group = ++groveId

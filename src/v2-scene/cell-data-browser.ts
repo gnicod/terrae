@@ -68,9 +68,9 @@ export function browserFetchers(proj: LocalProjection, endpoints: DataEndpoints)
       return value
     })
   }
-  const roads = roadsFetcher(endpoints.api)
-  const dem = browserTileFetcher(endpoints.terrarium)
-  const hires = browserHiresFetcher(hiresTemplate(endpoints.api))
+  const roads = roadsFetcher(endpoints.api, endpoints.worldFetch)
+  const dem = endpoints.dem ?? browserTileFetcher(endpoints.terrarium)
+  const hires = endpoints.hires ?? browserHiresFetcher(hiresTemplate(endpoints.api))
   return {
     fetchers: {
       dem,

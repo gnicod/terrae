@@ -71,6 +71,8 @@ import { FX, LIFE_UNIFORMS, LIGHT, setFxStyle, type Light } from '../shared-scen
 import { COMBINE_FRAG, PostPipeline, QualityGovernor, type PostQuality } from '../shared-scene/post'
 import { DEFAULT_WORLD_THEME, type WorldTheme } from '../shared/world-theme'
 import { facetShareOf, styleModeOf, tuneThemeLight } from '../shared-scene/world-theme-shader'
+import { roadsideWall } from './wall-model'
+import { createWallDetail, type WallModel } from './wall-detail'
 import { createMeadow } from '../shared-scene/meadow'
 import { ShaderWarm } from './shader-warm'
 import { freezeCell, freezeRoot } from './static-matrix'
@@ -269,6 +271,8 @@ const ROAD_BELOW_MAX = 0.05
 
 /** v2's options over the shared WorldOptions (E8b): what the engine does with the route and who moves */
 export interface WorldV2Options extends WorldOptions {
+  /** Override the nearest four-metre masonry panels, or use false for continuous walls only. */
+  wallModel?: WallModel | false
   /** Optional independent camera and vehicle supplied by the host. */
   controller?: ControllerFactory
   /** Set false when points only establish the local coordinates for a controller. */
@@ -343,6 +347,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   renderer.setClearColor(CLEAR_COLOUR, 1)
   const scene = new THREE.Scene()
   const meadow = createMeadow(scene)
+  const walls = opts.wallModel === false ? null : createWallDetail(scene, opts.wallModel ?? roadsideWall)
   const camera = new THREE.PerspectiveCamera(60, 1, 0.5, CAMERA_FAR_M)
   camera.position.set(0, EYE_M, 0)
   scene.fog = new THREE.Fog(CLEAR_COLOUR, det.fogNearM, det.fogFarM)
@@ -352,7 +357,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   scene.add(hemi, sun)
   // The sun's shadow map at the tier's size and reach about the rider (v1 world-scene.ts); Epic soft-edged
   renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = det.tier === 'epic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
+  renderer.shadowMap.type = det.tier === 'high' || det.tier === 'ultra' || det.tier === 'epic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
   shadowBox(sun, det)
   // The draw budgets read the scene pass alone: the shadow pass is counted apart (it runs inside renderer.render), the post
   // passes after the scene pass (PostPipeline.onScene). The headless harness has no shadow pass and no GL for the post pass
@@ -536,7 +541,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   const farBlobs = blobsExplicit ? new FarBlobs(httpBlobSource(blobsParam, undefined, `fv=${FAR_BLOB_VERSION}`) as unknown as FarBlobSource) : null
   const farFetch = farBlobs ? farBlobFetch(farBlobs) : undefined
   const blobGround = blobsOn ? new BlobGroundData(proj, { api: endpoints.api, decode: (j) => worker.decodeGrid(j), fetchImpl: farFetch }) : null
-  const blobExtras = blobsOn ? new BlobExtrasData(proj, { api: endpoints.api }) : null
+  const blobExtras = blobsOn ? new BlobExtrasData(proj, { api: endpoints.api, fetchImpl: endpoints.worldFetch }) : null
   const tier = opts.detail?.tier ?? 'medium'
   const cellBlobSource = () => (blobsExplicit ? httpBlobSource(blobsParam, undefined, `v=${BLOB_VERSION}`) : apiBlobSource(endpoints.api))
   const liveFallback = blobsOn && blobsFallback ? new CellDataStore(proj, tier, fetchers, { network: roadNetwork }) : null
@@ -577,7 +582,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   const budgetOn = !debug.budgetOff
   // The extras (J12): the OSM features and crossings per tile (one session feed), w3dextras=off in dev turns the cells' extras off
   const extrasOn = !debug.extrasOff
-  const extrasData: ExtrasData = blobExtras ?? new ExtrasData(proj, { api: endpoints.api })
+  const extrasData: ExtrasData = blobExtras ?? new ExtrasData(proj, { api: endpoints.api, fetchImpl: endpoints.worldFetch })
   const signDataOf = (d: CellData) => { const b = cellBounds(d.cell, proj); return cellSignData(d, proj, extrasData.extrasIn(b.minX, b.minZ, b.maxX, b.maxZ)) }
   // P5: the climbs' tops of the rider's route, found once per track (spectators line their last stretch)
   let summitsFor: object | null = null
@@ -613,7 +618,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     }
     return routeCellsR0
   }
-  const builder = createCellBuilder(store, worker, { conform: !debug.conformOff, refine: !debug.refineOff, extras: extrasOn ? { data: extrasData, lean: !richBase(opts.detail ?? { tier: 'low' }) } : undefined, budget: budgetOn ? { ledger, routeDist: (x, z, r) => routeDistR(x, z, r), route: () => routeFrame(), routeGaps: (b) => routeGapLines(b) } : undefined, route: () => routeLife(), ground: { look, data: ground }, buildingsEnv: look.env, sunDir: sun.position.clone().normalize(), water: !debug.waterOff, buildings: !debug.buildingsOff, trees: !debug.treesOff, geometry: opts.detail ? GEOMETRY[opts.detail.tier] : GEOMETRY.low,
+  const builder = createCellBuilder(store, worker, { conform: !debug.conformOff, refine: !debug.refineOff, extras: extrasOn ? { data: extrasData, detailWalls: !!walls, lean: !richBase(opts.detail ?? { tier: 'low' }) } : undefined, budget: budgetOn ? { ledger, routeDist: (x, z, r) => routeDistR(x, z, r), route: () => routeFrame(), routeGaps: (b) => routeGapLines(b) } : undefined, route: () => routeLife(), ground: { look, data: ground }, buildingsEnv: look.env, sunDir: sun.position.clone().normalize(), water: !debug.waterOff, buildings: !debug.buildingsOff, trees: !debug.treesOff, geometry: opts.detail ? GEOMETRY[opts.detail.tier] : GEOMETRY.low,
     // GP3: the R1 cell an R0 build replaces (its terrain is the surface the geomorph starts from)
     outgoing: debug.geomorph ? (c) => { const g = liveGroups.get(cellKey(c)); return g && g.ring === 1 ? g.group : null } : undefined })
   const live = new Map<string, CellData>()
@@ -742,6 +747,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       group.userData.treeLod?.(camera.position.x, camera.position.z)
       liveGroups.set(key, { cell, ring, group })
       meadow.set(key, group.userData.meadow)
+      walls?.set(key, group.userData.wallBays)
       // A rebuild without data keeps the DEM the cell had (as `live` keeps its data)
       groundQ.cells.set(cell, groundCellOf(group, ring, d?.dem ?? groundQ.cells.get(cell)?.dem ?? null))
       if (opening && opening.phase !== 'done') {
@@ -793,6 +799,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       const key = cellKey(cell)
       liveGroups.delete(key)
       meadow.set(key)
+      walls?.set(key)
       groundQ.cells.delete(cell)
       heals.delete(key)
       ledger.delete(key)
@@ -805,7 +812,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     },
   }, policy.rings())
   // The far rings around the rider (J6): their own slicer, ticked when the stream rests
-  const farTiles = browserTileFetcher(endpoints.terrarium)
+  const farTiles = endpoints.dem ?? browserTileFetcher(endpoints.terrarium)
   const far = new FarRings(scene, proj, { dem: new FarDem(proj, farBlobs ? farBlobTiles(farBlobs, farTiles) : farTiles), built: new BuiltUpCells(endpoints.api, farBlobs ? farFetch : undefined), urban: urbanFarOn() ? new UrbanGrids(endpoints.api, proj) : undefined, near: urbanFarOn() ? { epoch: () => groundQ.cells.epoch, cellAt: (x, z) => cellIndexOf(x, z, proj), surface: (i) => groundQ.cells.at(i)?.sampler ?? null } : undefined, geo: opts.detail ?? DETAIL_LEVELS.medium, ground: { colourAt: backdropOff() ? look.farColourAt : look.farBackdropAt, stamp: look.stamp, ensure: (cells) => ground.landcover.ensure(cells) } })
   scene.onBeforeRender = (_renderer, _scene, activeCamera) => far.prepareDraw(activeCamera)
   // LV1: the long view follows the eye (the haze bands' stretch with height, the flying reach) and the far plane follows the ring's reach
@@ -822,7 +829,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   }
 
   // S9: the landmarks of the far rings (turbines, pylons, lift towers, bell towers, masts, lighthouses, water towers); only ?w3dmarks=on builds them
-  const marks = marksOff() ? null : new FarMarks(scene, proj, { api: endpoints.api, dem: far.dem })
+  const marks = marksOff() ? null : new FarMarks(scene, proj, { api: endpoints.api, dem: far.dem, fetchImpl: endpoints.worldFetch })
   /** data-* attributes, written only when they change */
   const attr = createAttrSink(canvas)
   const setAttr = attr.str
@@ -1510,6 +1517,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
         sky.update(dt, riderPos, camera, pose.s, ot.track, hud.tunnel, hud.scape)
         const weather = sky.weather?.sky
         const fair = (!weather || weather === 'clear' || weather === 'partly') && (lightNow?.el ?? 0) > 8 && NIGHT_UNIFORMS.night.value < .1
+        walls?.update(hud.x, hud.z, richBase(det))
         meadow.update(hud.x, hud.z, reducedMotion ? 0 : dt, look.season, fair, !hud.tunnel && (!opening || opening.phase === 'done'))
         ROAD_UNIFORMS.sunDirView.value.copy(sky.sunDir).transformDirection(camera.matrixWorldInverse)
       },
@@ -2241,6 +2249,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       FX.facet.value = 1
       setFxStyle(0)
       PAPER_FACETS.pfFacet.value = 1
+      walls?.dispose()
       meadow.dispose()
       engine.dispose()
       controller?.dispose()

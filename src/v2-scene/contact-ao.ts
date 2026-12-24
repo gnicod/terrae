@@ -22,9 +22,9 @@ export interface PoolRect {
 
 /** Crown pools and wall skirts: the radius the pool takes round a tree (1.3 x the crown) and the skirt of a house wall (v1 reached r + 3.5: a vertex a few metres from the wall must still catch it) */
 export const POOL_CROWN_K = 1.3
-export const POOL_WALL_M = 3.5
-export const POOL_CROWN_DEPTH = { tall: 0.5, low: 0.32 } as const
-export const POOL_WALL_DEPTH = 0.4
+export const POOL_WALL_M = 4.0
+export const POOL_CROWN_DEPTH = { tall: 0.56, low: 0.38 } as const
+export const POOL_WALL_DEPTH = 0.46
 
 /** The darkening factor of a pool at a vertex: 1 - depth * (1 - d / reach)^2 (v1's falloff) */
 export function poolFactor(d: number, reach: number, depth: number): number {

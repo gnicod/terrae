@@ -34,7 +34,17 @@ export const KERB_URBAN_M = 6
 /** Kerb top height jitter, +- metres */
 export const KERB_JITTER_M = 0.015
 
+/** Centre of the coping, its full run and rise, and the exposed panel depth. */
+export interface WallBay {
+  x: number; y: number; z: number
+  dx: number; dy: number; dz: number
+  height: number
+  field: boolean
+  stone: Rgb
+}
+
 export interface EdgeAcc {
+  bays?: WallBay[]
   /** Sparse wall vertices: index, distance along the wall, depth below cap, surface tag. */
   masonry?: number[]
   p: number[]
@@ -45,7 +55,7 @@ type V = [number, number, number]
 type Rgb = readonly [number, number, number]
 
 /** A quad a b c d (in order round its edge) wound so its normal points along (nx, ny, nz) */
-function quad(acc: EdgeAcc, a: V, b: V, c: V, d: V, nx: number, ny: number, nz: number, col: Rgb, endM?: number): void {
+function quad(acc: EdgeAcc, a: V, b: V, c: V, d: V, nx: number, ny: number, nz: number, col: Rgb, endM?: number | 'bank'): void {
   const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2]
   const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]
   const cx = uy * vz - uz * vy
@@ -53,7 +63,10 @@ function quad(acc: EdgeAcc, a: V, b: V, c: V, d: V, nx: number, ny: number, nz: 
   const cz = ux * vy - uy * vx
   const order = cx * nx + cy * ny + cz * nz >= 0 ? [a, b, c, a, c, d] : [a, c, b, a, d, c]
   for (const v of order) {
-    if (endM !== undefined && acc.masonry) {
+    if (endM === 'bank') {
+      // The bank has no window grid. Reserve a frame for the stone tint.
+      if (acc.bays) acc.masonry?.push(acc.p.length / 3, 0, 0, 0)
+    } else if (endM !== undefined && acc.masonry) {
       // a,d start the panel and b,c end it. Carry local metres through
       // the winding flip so the courses join on both sides of a bend.
       const along = (endM - STEP) % 256 + (v === a || v === d ? 0 : STEP)
@@ -104,6 +117,31 @@ function cutsRoad(rc: RoadClearance | undefined, a: V, b: V, outerA: V, outerB: 
   const u = (u0 + u1) / 2, v = (v0 + v1) / 2
   return rc.hitRect(a[0] + ux * u - uz * v, a[2] + uz * u + ux * v, ux, uz,
     (u1 - u0) / 2, (v1 - v0) / 2, y0, y1, 0, true) !== null
+}
+
+/** Detail only on a panel that already passed the wall tests. Check the
+ * actual oriented footprint again for projecting stones and end caps. */
+function bay(acc: EdgeAcc, rc: RoadClearance | undefined, a: V, b: V, backA: V, backB: V,
+  footA: V, footB: V, stone: Rgb, field = false): void {
+  if (!acc.bays) return
+  const dx = (b[0] + backB[0] - a[0] - backA[0]) / 2
+  const dz = (b[2] + backB[2] - a[2] - backA[2]) / 2
+  const len = Math.hypot(dx, dz)
+  if (len < 1) return
+  // The streamed track can have irregular station spacing. Fit whole bays
+  // to the measured span so a long panel never stretches a single stone.
+  const n = Math.max(1, Math.round(len / STEP))
+  const dy = b[1] - a[1]
+  const height = Math.max(a[1] - footA[1], b[1] - footB[1])
+  for (let i = 0; i < n; i++) {
+    const t = (i + .5) / n
+    const x = (a[0] + backA[0]) / 2 + dx * t
+    const z = (a[2] + backA[2]) / 2 + dz * t
+    const y = a[1] + dy * t, rise = Math.abs(dy) * .52 / n
+    if (rc?.hitRect(x, z, dx / len, dz / len, len * .52 / n, .48,
+      y - rise - height * 1.5, y + rise + .15, 0, true)) continue
+    acc.bays.push({ x, y, z, dx: dx / n, dy: dy / n, dz: dz / n, height, field, stone })
+  }
 }
 
 export interface WallInput extends PanelClearance {
@@ -175,10 +213,11 @@ export function retainingWalls(acc: EdgeAcc, w: WallInput): WallResult {
             [a[0], a[1] + (b[1] - a[1]) * k, a[2]]
           const left = course(prev.foot, prev.top, .31), right = course(foot, top, .31)
           const seamL = course(prev.foot, prev.top, .329), seamR = course(foot, top, .329)
-          quad(acc, prev.foot, foot, right, left, -ox, 0, -oz, [col[0] * .64, col[1] * .73, col[2] * .68])
-          quad(acc, left, right, seamR, seamL, -ox, 0, -oz, [col[0] * .51, col[1] * .52, col[2] * .54])
-          quad(acc, seamL, seamR, top, prev.top, -ox, 0, -oz, col)
-          quad(acc, prev.top, top, back, prev.back, 0, 1, 0, shade(col, 7))
+          quad(acc, prev.foot, foot, right, left, -ox, 0, -oz, [col[0] * .64, col[1] * .73, col[2] * .68], 'bank')
+          quad(acc, left, right, seamR, seamL, -ox, 0, -oz, [col[0] * .51, col[1] * .52, col[2] * .54], 'bank')
+          quad(acc, seamL, seamR, top, prev.top, -ox, 0, -oz, col, 'bank')
+          quad(acc, prev.top, top, back, prev.back, 0, 1, 0, shade(col, 7), 'bank')
+          bay(acc, w.clearance, prev.top, top, prev.back, back, prev.foot, foot, col)
           res.cutM += STEP
         } else {
           // The face looks out over the drop
@@ -365,9 +404,10 @@ export function slopeWalls(acc: EdgeAcc, w: WallInput & { house: (x: number, z: 
       if (prev && !cutsRoad(w.clearance, prev.top, top, prev.back, back,
         Math.min(prev.foot[1], footV[1]), Math.max(prev.top[1], top[1]))) {
         const col = shade(w.stone, Math.round(s / STEP))
-        quad(acc, prev.foot, footV, top, prev.top, -ox, 0, -oz, col)
-        quad(acc, prev.top, top, back, prev.back, 0, 1, 0, shade(col, 7))
+        quad(acc, prev.foot, footV, top, prev.top, -ox, 0, -oz, col, 'bank')
+        quad(acc, prev.top, top, back, prev.back, 0, 1, 0, shade(col, 7), 'bank')
         res.metres += STEP
+        bay(acc, w.clearance, prev.top, top, prev.back, back, prev.foot, footV, col)
         res.taken.add(stationKey(s, side))
         res.taken.add(stationKey(s - STEP, side))
       }
@@ -408,7 +448,7 @@ export function fieldEdges(acc: EdgeAcc, f: FieldEdgeInput): { tris: number; wal
     let open = false
     const cap = (v: End, sign: number) => {
       const dx = v.b[0] - v.a[0], dz = v.b[2] - v.a[2]
-      quad(acc, v.a, v.b, v.tb, v.ta, sign * side * dz, 0, -sign * side * dx, f.stone)
+      quad(acc, v.a, v.b, v.tb, v.ta, sign * side * dz, 0, -sign * side * dx, f.stone, 'bank')
     }
     for (let s = Math.ceil(f.s0 / STEP) * STEP; s < f.s1; s += STEP) {
       const c = trackAt(f.track, s)
@@ -445,6 +485,7 @@ export function fieldEdges(acc: EdgeAcc, f: FieldEdgeInput): { tris: number; wal
           quad(acc, prev.a, a, ta, prev.ta, -ox, 0, -oz, col, s)
           quad(acc, prev.ta, ta, tb, prev.tb, 0, 1, 0, shade(col, 5), s)
           quad(acc, prev.b, b, tb, prev.tb, ox, 0, oz, col, s)
+          bay(acc, f.clearance, prev.ta, ta, prev.tb, tb, prev.a, a, col, true)
           wallM += STEP
         } else {
           // Two rails (both faces) and the post at this station (its face to the road)

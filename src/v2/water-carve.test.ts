@@ -17,6 +17,19 @@ describe('carveHeight', () => {
       prev = h
     }
   })
+  it('spreads a steep reservoir bank inland without shifting the waterline or changing the sea', () => {
+    const bank = (d: number) => carveHeight(116, -d, 50, bodies, null)
+    expect(bank(0)).toBeCloseTo(99.7)
+    expect(bank(3)).toBeGreaterThan(100)
+    expect(bank(6)).toBeLessThan(103)
+    expect(bank(28)).toBe(116)
+    for (let d = 1; d <= 28; d++) {
+      expect(bank(d)).toBeGreaterThanOrEqual(bank(d - 1))
+      expect(bank(d) - bank(d - 1)).toBeLessThan(1.2)
+    }
+    expect(carveHeight(116, -6, 50, [{ level: 100, shape, sea: true }], null)).toBe(116)
+    expect(carveHeight(100.2, -10, 50, bodies, null)).toBe(100.2)
+  })
   it('is the same from any cell: it only depends on the point', () => {
     expect(carveHeight(101, 1, 50, bodies, null)).toBe(carveHeight(101, 1, 50, [{ level: 100, shape }], null))
   })

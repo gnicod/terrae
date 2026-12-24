@@ -52,7 +52,7 @@ export interface RoadSpec {
 }
 
 /** Light warm-grey asphalt (sunlit Mediterranean stone feel): every paved road uses it, with the same variation */
-export const ASPHALT = '#756e75'
+export const ASPHALT = '#656f79'
 export const GRAVEL = '#a08560'
 export const DIRT = '#9a7f5c'
 

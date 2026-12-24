@@ -280,8 +280,8 @@ export function shadeTerrain<M extends THREE.MeshLambertMaterial>(m: M, strata: 
   // Use the virtual landscapes' smooth land and directional brushwork.
   // Keep the map's own cover colours, roads and seasonal snow underneath.
   if (engineDebug().paintedRelief && !groundDetailOff()) {
-    const meadow = withGroundDetail(m, { noise: false, speckle: false, mown: true, slope: true })
-    return withAlpenglow(withBakedAO(wrapRamp(paintedRelief(withWindWaves(meadow)))))
+    const meadow = withGroundDetail(m, { noise: false, speckle: false, mown: true, slope: true, crease: true })
+    return withAlpenglow(withBakedAO(wrapRamp(paintedRelief(withWindWaves(meadow), true))))
   }
   const base = strata ? strataGround(m) : withStrataLite(m)
   const mode = groundDetailMode()

@@ -51,7 +51,7 @@ import { SMUDGE_FROM_DENSITY, type SmudgeGround } from '../v2/smudges'
 import { BENCH_CODE, WC_BARE_CODE, WC_SHRUB_CODE } from '../shared-scene/world-chunk'
 import { LAMP_CLASSES, LAMP_MASS_N, LAMP_MASS_R_M, packLamps, planStreetLamps, type LampSite } from '../v2/street-lamps'
 import { nightOff } from './night-flag'
-import { bendOutside, bollards, fieldEdges, kerbs, retainingWalls, slopeWalls, wallStone } from './road-walls'
+import { bendOutside, bollards, fieldEdges, kerbs, retainingWalls, slopeWalls, wallStone, type WallBay } from './road-walls'
 
 type Bounds = BuildCtx['bounds']
 
@@ -340,6 +340,7 @@ function snowPole(kit: PostKit): THREE.BufferGeometry {
 export const cellPostGeometry = (kit: PostKit): THREE.BufferGeometry => (kit.startsWith('snowpole') ? snowPole(kit) : postGeometry(kit))
 
 export interface ExtrasArgs {
+  detailWalls?: boolean
   data: CellData
   cell: CellId
   ctx: BuildCtx
@@ -623,7 +624,8 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
   stepLabel.now = 'barriers'
   let barrierMetres = 0
   // J13b: walls and kerbs (road-walls.ts) go into the same mesh; the stone follows the country of the run's start
-  const wallAcc = { masonry: [] as number[], p: [] as number[], c: [] as number[] }
+  const bays: WallBay[] | undefined = a.detailWalls ? [] : undefined
+  const wallAcc = { bays, masonry: [] as number[], p: [] as number[], c: [] as number[] }
   const stoneOf = new Map<number, ReturnType<typeof wallStone>>()
   const ownsAt = (track: Track, s: number) => {
     const c = trackAt(track, s)
@@ -765,6 +767,7 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
     }
   }
   for (const g of postGeo.values()) g.dispose()
+  if (bays?.length) group.userData.wallBays = bays
   const wallStart = edge.verts
   edge.add(wallAcc.p, wallAcc.c)
   // S5: the street lamps of the night, by rule along the rider's road in a village mass; the world draws them (street-lamp-layer.ts), only at night
@@ -795,6 +798,8 @@ export function* buildCellExtras(a: ExtrasArgs): Steps<CellExtras> {
         frame[j] = Math.round(marks[i + 1] * 32)
         frame[j + 1] = Math.round(marks[i + 2] * 32)
         frame[j + 2] = marks[i + 3] * 32
+        // Negative w is reserved for the backing of a detailed stone wall.
+        if (a.detailWalls) frame[j + 3] = -1
       }
       edgeGeo.setAttribute('aWin', new THREE.BufferAttribute(frame, 4))
     }

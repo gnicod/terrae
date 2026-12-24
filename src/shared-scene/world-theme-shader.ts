@@ -99,19 +99,21 @@ export function tuneThemeLight(base: Light, theme: WorldTheme, nightShare = 0): 
       // Studio Ghibli / Makoto Shinkai sunlit painterly: luminous azure zenith, crystal horizon, periwinkle shadows & turquoise bay
       // Preserve the local sky in storms and at low sun angles.
       const clear = THREE.MathUtils.smoothstep(L.el, 8, 31) * THREE.MathUtils.smoothstep(L.sunI, 0.34, 1) * (1 - nightShare)
-      L.top.lerp(new THREE.Color('#416fc4'), 0.84 * clear)
-      L.mid.lerp(new THREE.Color('#6993e5'), 0.89 * clear)
-      L.bot.lerp(new THREE.Color('#a2c0ed'), 0.84 * clear)
-      L.fog.lerp(new THREE.Color('#9ab7de'), 0.72 * clear)
+      L.top.lerp(new THREE.Color('#2b5ec2'), 0.88 * clear)
+      L.mid.lerp(new THREE.Color('#588fe2'), 0.89 * clear)
+      L.bot.lerp(new THREE.Color('#a4c8f2'), 0.84 * clear)
+      L.fog.lerp(new THREE.Color('#9abce4'), 0.72 * clear)
       L.hemiGround.lerp(new THREE.Color('#98807a'), 0.45 * clear)
-      L.sun.lerp(new THREE.Color('#fff2cc'), 0.24 * day)
-      L.grade.shadow.lerp(new THREE.Color('#656d9e'), 0.50 * day)
-      L.grade.highlight.lerp(new THREE.Color('#fff6d6'), 0.34 * day)
-      L.grade.contrast *= 1.01
-      L.grade.bloom *= 0.76
-      L.water.deep.lerp(new THREE.Color('#125793'), 0.50 * day)
-      L.water.shallow.lerp(new THREE.Color('#25aab0'), 0.56 * day)
-      L.water.glitter *= 1.25
+      L.sun.lerp(new THREE.Color('#fff2cc'), 0.28 * day)
+      L.grade.shadow.lerp(new THREE.Color('#586d91'), 0.46 * day)
+      L.grade.highlight.lerp(new THREE.Color('#fff5d0'), 0.38 * day)
+      // The scenic daylight grade and selective vibrance already lift the greens.
+      L.grade.exposure *= 1 + 0.04 * clear
+      L.grade.contrast *= 1.06
+      L.grade.bloom *= 0.82
+      L.water.deep.lerp(new THREE.Color('#064f7a'), 0.64 * day)
+      L.water.shallow.lerp(new THREE.Color('#12bfb5'), 0.68 * day)
+      L.water.glitter *= 1.45
       return L
     }
     case 'diorama': {
@@ -255,13 +257,61 @@ const WORLD_THEME_APPLY = `
   // Ride uses the colour already resolved by the combine pass. Keep this branch
   // before the paper, contour and depth reconstruction work of the print styles.
   if (uThemeMode > 5.5 && uThemeMode < 6.5) {
+    // Low-spec 4-tap depth-crease AO (runs when half-res AO pass is off, zero extra render passes!)
+    if (useAO < 0.5 && sky < 0.5) {
+      float aoNear = 1.0 - smoothstep(180.0, 900.0, dist);
+      if (aoNear > 0.01) {
+        vec2 aoStep = uTexel * 2.5;
+        float aoC = max(abs(vpos.z), 0.5);
+        float aoL = abs(wtViewPos(vUv - vec2(aoStep.x, 0.0), texture2D(tDepth, vUv - vec2(aoStep.x, 0.0)).r).z);
+        float aoR = abs(wtViewPos(vUv + vec2(aoStep.x, 0.0), texture2D(tDepth, vUv + vec2(aoStep.x, 0.0)).r).z);
+        float aoD = abs(wtViewPos(vUv - vec2(0.0, aoStep.y), texture2D(tDepth, vUv - vec2(0.0, aoStep.y)).r).z);
+        float aoU = abs(wtViewPos(vUv + vec2(0.0, aoStep.y), texture2D(tDepth, vUv + vec2(0.0, aoStep.y)).r).z);
+        float aoDx = (aoC - 0.5 * (aoL + aoR)) / aoC;
+        float aoDy = (aoC - 0.5 * (aoD + aoU)) / aoC;
+        float aoOcc = (smoothstep(0.002, 0.018, aoDx) * (1.0 - smoothstep(0.04, 0.16, aoDx))
+                     + smoothstep(0.002, 0.018, aoDy) * (1.0 - smoothstep(0.04, 0.16, aoDy))) * 0.5;
+        col *= mix(vec3(1.0), vec3(0.72, 0.77, 0.90), aoOcc * 0.68 * aoNear);
+      }
+    }
+    // 4-tap local micro-contrast / clarity (halo-free crisp detail on cliffs, foliage, bridges & masonry)
+    if (sky < 0.5) {
+      float clFade = 1.0 - smoothstep(320.0, 2400.0, dist);
+      if (clFade > 0.01) {
+        vec3 clAvg = (sane(texture2D(tColor, vUv - vec2(uTexel.x, 0.0)).rgb, hazeColor, 64.0)
+                    + sane(texture2D(tColor, vUv + vec2(uTexel.x, 0.0)).rgb, hazeColor, 64.0)
+                    + sane(texture2D(tColor, vUv - vec2(0.0, uTexel.y)).rgb, hazeColor, 64.0)
+                    + sane(texture2D(tColor, vUv + vec2(0.0, uTexel.y)).rgb, hazeColor, 64.0)) * 0.25;
+        float clAvgL = dot(clAvg, LUMA);
+        float clCenL = dot(sane(col4.rgb, hazeColor, 64.0), LUMA);
+        float clarity = clamp((clCenL - clAvgL) / max(clAvgL + 0.08, 0.12), -0.18, 0.22);
+        col *= 1.0 + clarity * 0.45 * clFade;
+      }
+    }
     float rideLuma = dot(col, LUMA);
-    float sun = smoothstep(0.28, 0.82, rideLuma);
-    float distant = smoothstep(160.0, 3600.0, dist);
-    vec3 split = mix(vec3(0.93, 0.97, 1.075), vec3(1.055, 1.018, 0.965), sun);
+    float sun = smoothstep(0.26, 0.80, rideLuma);
+    // Let each successive ridge lose contrast. The first 90 m keep
+    // the full contrast of the road, riders and nearby vegetation.
+    float distant = 1.0 - exp(-max(dist - 90.0, 0.0) / 1350.0);
+    vec3 split = mix(vec3(0.93, 0.97, 1.06), vec3(1.07, 1.03, 0.95), sun);
     vec3 ground = col * split;
-    ground = mix(ground, vec3(0.42, 0.64, 0.92) * rideLuma * 1.34, distant * 0.24);
-    vec3 air = col * mix(vec3(1.02, 1.0, 0.98), vec3(0.92, 0.975, 1.04), smoothstep(0.35, 0.94, vUv.y));
+    // Subtle painterly S-curve contrast + highlight shoulder rolloff (keeps bridges & white plaster crisp)
+    // Only the unit interval of the cubic is monotone. Keep bright
+    // reflections above 1 on the linear tail before compressing them.
+    ground = mix(ground, smoothstep(vec3(0.0), vec3(1.0), ground), 0.19);
+    ground = ground / (vec3(1.0) + max(ground - vec3(0.80), vec3(0.0)) * 0.35);
+    // Selective vibrance lifting muted colors without clipping saturated pixels
+    float gMax = max(ground.r, max(ground.g, ground.b));
+    float gMin = min(ground.r, min(ground.g, ground.b));
+    float gVib = (1.0 - clamp(gMax - gMin, 0.0, 1.0)) * mix(0.20, 0.02, distant);
+    float gLum = dot(ground, LUMA);
+    ground = max(mix(vec3(gLum), ground, 1.0 + gVib), vec3(0.0));
+    float daySun = smoothstep(0.08, 0.35, dot(sunColor, LUMA));
+    float sunScatter = pow(max(dot(wdir, sunDirW), 0.0), 4.0) * (1.0 - smoothstep(0.25, 0.68, sunDirW.y));
+    vec3 farAirTint = mix(vec3(0.53, 0.71, 0.91), mix(vec3(0.92, 0.79, 0.62), sunColor, 0.36), sunScatter * 0.78);
+    float altHaze = exp(-max(wy - haze.w, 0.0) / 1400.0);
+    ground = mix(ground, mix(farAirTint * max(gLum * 1.25, 0.35), hazeColor, 0.32), distant * (0.24 + 0.28 * altHaze) * daySun);
+    vec3 air = col * mix(vec3(1.04, 1.01, 0.96), vec3(0.86, 0.94, 1.08), smoothstep(0.28, 0.94, vUv.y));
     col = clamp(mix(ground, air, sky), 0.0, 1.0);
   } else if (uThemeMode > 0.5) {
     vec2 px = gl_FragCoord.xy;

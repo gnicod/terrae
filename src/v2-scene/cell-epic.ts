@@ -10,6 +10,8 @@ import { CROPS, pickOf } from '../shared/season'
 import { cropOf } from '../shared/fields'
 import type { DetailGeometry } from '../shared/detail'
 import { rockAt } from '../shared/rock'
+import { rockTintAt } from '../shared/rock-look'
+import { stoneExposure } from './exposed-stone'
 import { grassMaterial, rockGeometry, tuftGeometry } from '../shared-scene/epic-scene'
 import { waterBlocked, type WaterProbe } from '../v2/cell-placement'
 import { boxDist, countFor } from '../v2/cell-cover'
@@ -30,8 +32,8 @@ import type { GroundLookHandle } from './ground-look'
 import type { RiderRun } from './cell-extras'
 import { rasterProbe, tileAffine } from './cell-vegetation'
 
-/** Crop strips from this tree density up (High and above) */
-export const STRIPS_FROM_DENSITY = 1.8
+/** Crop strips from this tree density up (Low and above, scaled by tier density) */
+export const STRIPS_FROM_DENSITY = 1.0
 
 export interface EpicMats {
   grass: THREE.Material
@@ -169,6 +171,7 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
       if (edge(x, z) < 1.2) return false
       const y = groundY(x, z)
       if (!Number.isFinite(y) || y > 2800) return false
+      if ((y >= 1600 || wcAt(x, z) === 60) && stoneExposure(osm, wcAt(x, z), y, 1, ...ctx.proj.toLngLat(x, z)) > .5) return false
       if (rc && rc.hitR(x, y - 0.3, y + 1, z, 0.5) !== null) return false
       return offHouse(x, z, 0.8) && !inWater(x, z)
     }
@@ -226,7 +229,10 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
     rocks.forEach((r, i) => {
       const m = look ? look.mixAt(r.x, r.z) : null
       const id = m ? (m.b && r.rank < m.t ? m.b : m.a) : null
-      if (id && id !== 'temperate') C.set(rowOf(id).rock).multiplyScalar(0.88 + r.tone * 0.24)
+      const [lng, lat] = ctx.proj.toLngLat(r.x, r.z)
+      const palette = rockTintAt(lng, lat, r.y, rockAt(lng, lat))
+      if (palette) C.set(palette.rock).multiplyScalar(.54 + .25 * r.tone)
+      else if (id && id !== 'temperate') C.set(rowOf(id).rock).multiplyScalar(0.88 + r.tone * 0.24)
       else C.copy(ROCK_BASE).lerp(r.tone < 0.5 ? ROCK_DARK : ROCK_LIGHT, Math.abs(r.tone - 0.5) * 2)
       rockMesh!.setColorAt(i, C)
     })
@@ -300,14 +306,15 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
       const [lng, lat] = ctx.proj.toLngLat(x, z)
       return look0.env.zoneAt(lng, lat, groundY(x, z))
     }
+    const stripCap = Math.max(12, Math.round(CELL_MAX_STRIPS * Math.min(1, geometry.treeDensity / 1.8)))
     for (const { f } of polys) {
-      if (strips.length >= CELL_MAX_STRIPS) break
+      if (strips.length >= stripCap) break
       yield* slice()
       const c0 = f.ring[0]
       if (!owns(c0[0], c0[1])) continue
       const crop = CROPS.indexOf(cropOf(zoneAt(c0[0], c0[1]), hash01(c0[0] * 11, c0[1] * 3)))
       for (const c of stripCells(f, ok)) {
-        if (strips.length >= CELL_MAX_STRIPS) break
+        if (strips.length >= stripCap) break
         if (owns(c.cx, c.cz)) strips.push({ cell: c, crop, v0: 0 })
       }
     }

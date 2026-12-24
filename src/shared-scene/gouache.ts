@@ -352,9 +352,9 @@ export function fx<M extends THREE.Material>(m: M, rim = false): M {
 #endif
     float matMask = 1.0 - roadMask;
     // Deepen greens toward lush Ghibli emerald-leaf
-    col *= mix(vec3(1.0), vec3(1.06, 0.98, 0.73), greenDom * 0.68 * matMask);
+    col *= mix(vec3(1.0), vec3(0.85, 1.10, 0.96), greenDom * 0.75 * matMask);
     // Vibrant emerald-teal chroma lift in shaded foliage/greens & periwinkle cel shadow wash elsewhere
-    vec3 shTint = mix(vec3(0.73, 0.84, 1.16), vec3(0.77, 0.92, 1.02), greenDom);
+    vec3 shTint = mix(vec3(0.73, 0.84, 1.16), vec3(0.78, 1.02, 1.10), greenDom);
     // Diffuse sky bounce on shaded faces, scaled with available sunlight.
     float bounce = smoothstep(0.35, 2.5, directionalLights[0].color.r);
     vec3 celSh = mix(vec3(lum), col, 1.04) * shTint * 0.98;
@@ -366,7 +366,7 @@ export function fx<M extends THREE.Material>(m: M, rim = false): M {
     // Painterly gouache texture sweeps, warm/cool paint dabs & relief lighting
     float pigment = smoothstep(0.39, 0.57, fxTexMac + 0.12 * (fxTexMic - 0.5)) - 0.5;
     col *= 1.0 + (pigment * 0.11 + (fxTexMic - 0.5) * 0.18 + fxTexBump * 0.16) * matMask;
-    col += vec3(0.028, 0.058, 0.017) * greenDom * (0.7 + pigment) * bounce * matMask;
+    col += vec3(0.022, 0.071, 0.033) * greenDom * (0.7 + pigment) * bounce * matMask;
     col += vec3(0.036, 0.024, -0.026) * (fxTexWarm - 0.5) * matMask;
     // Crisp warm sunlit rim along hills, tree crowns and roofs
     float rimG = pow(1.0 - clamp(dot(normal, fxV), 0.0, 1.0), 2.4) * smoothstep(-0.08, 0.45, fxNdL);

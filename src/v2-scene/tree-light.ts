@@ -10,7 +10,7 @@ import { airOff, gradeRimGlsl } from './gouache-air'
 import { GRADE_UNIFORMS, gradeOff } from './painted-light'
 
 /** Base and top factors over a crown's height, the trunk's, and the darkest underside / interior share */
-export const SHADE = { base: 0.75, top: 1.1, trunk: 0.85, under: 0.9, inner: 0.96 } as const
+export const SHADE = { base: 0.64, top: 1.20, trunk: 0.80, under: 0.82, inner: 0.90 } as const
 
 const cache = new WeakMap<THREE.BufferGeometry, THREE.BufferAttribute>()
 
@@ -95,13 +95,37 @@ export function crownLight<M extends THREE.Material>(m: M, mode: 'tree' | 'card'
       sh.uniforms.rimColor = FX.rimColor
       sh.uniforms.rimAmt = FX.rimAmt
     }
-    if (mode === 'tree') sh.vertexShader = CROWN_LIGHT.vertexHead + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + CROWN_LIGHT.vertexBody)
+    if (mode === 'tree') {
+      sh.vertexShader = 'varying vec3 vCwW;\n' + CROWN_LIGHT.vertexHead + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + CROWN_LIGHT.vertexBody + 'vCwW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#ifdef USE_INSTANCING\nvCwW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#endif\n')
+    } else {
+      sh.vertexShader = 'varying vec3 vCwW;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCwW = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#ifdef USE_INSTANCING\nvCwW = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#endif\n')
+    }
     const n = mode === 'card' ? 'cwFlatN' : 'normal'
     const flat = mode !== 'card' ? '' : 'vec3 cwFlatN = normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition)) + vec3(0.0, 1e-12, 0.0));\n'
-    sh.fragmentShader = (graded ? 'uniform vec3 gdRim;\nuniform float gdRimAmt;\n' : CROWN_LIGHT.fragHead) + sh.fragmentShader
+    sh.fragmentShader = 'varying vec3 vCwW;\n' + (graded ? 'uniform vec3 gdRim;\nuniform float gdRimAmt;\n' : CROWN_LIGHT.fragHead) + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  float cwLeaf = sin(vCwW.x * 1.45 + vCwW.z * 1.15) * cos(vCwW.y * 1.75 - vCwW.x * 0.9) * 0.5
+               + sin(vCwW.z * 3.1 - vCwW.y * 2.4 + vCwW.x * 2.2) * 0.5;
+  float cwLeafK = smoothstep(-0.65, 0.65, cwLeaf);
+  vec3 cwWarm = vec3(1.13, 1.11, 0.88);
+  vec3 cwCool = vec3(0.76, 0.89, 0.90);
+  diffuseColor.rgb *= mix(cwCool, cwWarm, cwLeafK * 0.72 + 0.14);
+}`)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + flat + (airOff() ? CROWN_LIGHT.wrap(n) : ''))
-      .replace('#include <fog_fragment>', (graded ? gradeRimGlsl(n, 1) : CROWN_LIGHT.rim(n)) + '\n#include <fog_fragment>')
+      .replace('#include <fog_fragment>', (graded ? gradeRimGlsl(n, 1) : CROWN_LIGHT.rim(n)) + `
+#if NUM_DIR_LIGHTS > 0
+{
+  vec3 cwV = normalize(vViewPosition);
+  vec3 cwL = directionalLights[0].direction;
+  float cwBack = pow(max(dot(-cwV, cwL), 0.0), 3.0);
+  float cwEdge = 1.0 - clamp(abs(dot(${n}, cwV)), 0.0, 1.0);
+  float cwSunL = smoothstep(0.12, 0.55, dot(directionalLights[0].color, vec3(0.2126, 0.7152, 0.0722)));
+  gl_FragColor.rgb += diffuseColor.rgb * directionalLights[0].color * (cwBack * (0.28 + 0.56 * cwEdge) * 0.38 * cwSunL);
+}
+#endif
+#include <fog_fragment>`)
   }
-  m.customProgramCacheKey = () => prevKey + '-crown' + mode + (airOff() ? '' : 'a') + (graded ? 'g' : '')
+  m.customProgramCacheKey = () => prevKey + '-crown' + mode + 't' + (airOff() ? '' : 'a') + (graded ? 'g' : '')
   return m
 }

@@ -1,6 +1,6 @@
 // World v2 water carve (job J8), pure: the ground under and beside water, from one level per body.
 //
-// A lake / the sea is a level; the ground under it is a bowl (L - 0.3 at the shore, L - 1.5 six metres in and beyond) and the bank beside it eases from L - 0.3 to the DEM over BANK_M. A river is
+// A lake / the sea is a level; the ground under it is a bowl (L - 0.3 at the shore, L - 1.5 six metres in and beyond) and the bank beside it eases from L - 0.3 to the DEM over 6 m, widening on steep lake banks. A river is
 // a trough along its centre line: L - depth inside the half width, a bank easing to the DEM over RIVER_BANK_M.
 // The same function gives the height of a border vertex in every cell (the DEM is session-wide), so a
 // shore crossing a cell edge never cracks.
@@ -14,7 +14,13 @@ export const SHORE_DEPTH_M = 0.3
 export const BOWL_DEPTH_M = 1.5
 export const RIVER_BANK_M = 5
 
+// Keep the shallow underwater shelf and the coast unchanged. A reservoir
+// can sit metres below the DEM at its mapped edge. Spread the rise inland
+// instead of forcing the entire height change into the first six metres.
+export const LAKE_BANK_M = 28
+
 export interface CarveBody {
+  sea?: boolean
   level: number
   shape: WaterShape
 }
@@ -77,8 +83,9 @@ export function carveHeight(dem: number, x: number, z: number, bodies: readonly 
   let h = dem
   for (const b of bodies) {
     const s = b.shape
-    if (x < s.minX - SHORE_EASE_M || x > s.maxX + SHORE_EASE_M || z < s.minZ - SHORE_EASE_M || z > s.maxZ + SHORE_EASE_M) continue
-    const sd = s.signedDist(x, z, SHORE_EASE_M)
+    const reach = b.sea ? SHORE_EASE_M : LAKE_BANK_M
+    if (x < s.minX - reach || x > s.maxX + reach || z < s.minZ - reach || z > s.maxZ + reach) continue
+    const sd = s.signedDist(x, z, reach)
     const L = b.level
     if (sd >= 0) {
       // Only the first SHORE_EASE_M metres depend on the shore: a tile clips a lake at its buffer, so a vertex
@@ -88,10 +95,15 @@ export function carveHeight(dem: number, x: number, z: number, bodies: readonly 
       // The DEM under a lake is usually the surface itself; the sea floor below the bowl stays as it is
       const v = Math.min(dem, bowl)
       if (v < h) h = v
-    } else if (sd > -SHORE_EASE_M) {
+    } else if (sd > -reach) {
       const t = smoothstep(0, SHORE_EASE_M, -sd)
       const bank = L - SHORE_DEPTH_M + (Math.max(dem, L + 0.25) - (L - SHORE_DEPTH_M)) * t
-      if (bank < h) h = bank
+      // Blend a gently sloped gravel margin back into the real slope.
+      // The minimum keeps existing low beaches and never raises terrain.
+      const shelf = L - SHORE_DEPTH_M - sd * .28
+      const inland = smoothstep(3, reach, -sd)
+      const eased = b.sea ? bank : Math.min(bank, shelf + (dem - shelf) * inland)
+      if (eased < h) h = eased
     }
   }
   if (rivers) {

@@ -28,6 +28,7 @@ import { waterBlocked, type RoadLine, type WaterProbe } from '../v2/cell-placeme
 import type { TerrainSampler } from '../v2/terrain-sampler'
 import type { MeadowSite } from '../shared-scene/meadow'
 import { plantVerge } from '../shared-scene/live-verge'
+import { stoneExposure } from './exposed-stone'
 import { rockAt } from '../shared/rock'
 import { LIFE_KIT } from '../shared-scene/life-scene'
 import type { CellData } from './cell-data'
@@ -211,8 +212,14 @@ export function* buildCellLife(a: LifeArgs): Steps<{ meshes: THREE.Mesh[]; info:
   if (richLife && field && rc && (ld > 0 || a.groveCap)) {
     const landcover = (x: number, z: number) => {
       const code = osmCode(x, z)
-      if (code) return code
+      if (code && code !== GROUND_CODE.grass) return code
       const wc = wcAt(x, z)
+      // The grove, meadow and verge passes also place plants independently
+      // of the cover mesh. Give all three the same bare ground boundary.
+      const y = groundY(x, z)
+      if (Number.isFinite(y) && (wc === WORLDCOVER.bare || y >= 1600)
+        && stoneExposure(code, wc, y, 1, ...ctx.proj.toLngLat(x, z)) > .5) return GROUND_CODE.rock
+      if (code) return code
       if (wc === WORLDCOVER.shrub) return WC_SHRUB_CODE
       if (wc === WORLDCOVER.bare) return WC_BARE_CODE
       return wc === 30 ? GROUND_CODE.grass : wc === 40 ? GROUND_CODE.farmland : wc === 10 ? GROUND_CODE.wood : GROUND_CODE.none

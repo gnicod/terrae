@@ -1,6 +1,6 @@
 {
   "name": "@terrae/engine",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -10,9 +10,10 @@
     "typecheck": "tsc -b",
     "boundary": "node tools/engine-boundary.mjs --check",
     "check": "npm run typecheck && npm run boundary && npm test",
-    "prepack": "esbuild vite.ts --format=esm --platform=node --outfile=dist/vite.js",
+    "prepack": "esbuild vite.ts --format=esm --platform=node --outfile=dist/vite.js && npm run build:pmtiles",
     "showcase": "vite showcase --port 5188 --strictPort",
-    "build:showcase": "tsc -p showcase --noEmit && vite build showcase --base=./"
+    "build:showcase": "tsc -p showcase --noEmit && vite build showcase --base=./",
+    "build:pmtiles": "tsc -p tsconfig.pmtiles.json && esbuild pmtiles.ts --bundle --packages=external --format=esm --outfile=dist/pmtiles.js && esbuild pmtiles.ts --bundle --packages=external --format=cjs --platform=node --outfile=dist/pmtiles.cjs"
   },
   "exports": {
     "./capture-canvas": "./capture-canvas.ts",
@@ -38,7 +39,12 @@
     "./scene-kit": "./scene-kit.ts",
     "./simulation": "./simulation.ts",
     "./streaming": "./streaming.ts",
-    "./tooling/*": "./src/*.ts"
+    "./tooling/*": "./src/*.ts",
+    "./pmtiles": {
+      "types": "./dist/types/pmtiles.d.ts",
+      "import": "./dist/pmtiles.js",
+      "require": "./dist/pmtiles.cjs"
+    }
   },
   "files": [
     "*.ts",
@@ -48,12 +54,16 @@
     "LICENSE",
     "README.md",
     "dist/vite.js",
-    "!src/**/__fixtures__"
+    "!src/**/__fixtures__",
+    "dist/pmtiles.js",
+    "dist/pmtiles.cjs",
+    "dist/types"
   ],
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",
     "delaunator": "^5.1.0",
-    "pbf": "^5.1.2"
+    "pbf": "^5.1.2",
+    "pmtiles": "^4.5.0"
   },
   "peerDependencies": {
     "three": "^0.186.1"

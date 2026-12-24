@@ -12,7 +12,13 @@
 //                such as 'https://example.org'; no trailing slash (the files' paths start with one: CLIMATE_PATH,
 //                ROCK_PATH)
 
+import type { TileFetcher, TileKey, TilePixels } from './dem'
+
 export interface DataEndpoints {
+  /** Optional host adapters for live World v2 tiles. Baked cells and other API calls keep their own transport. */
+  worldFetch?: typeof fetch
+  dem?: TileFetcher
+  hires?: (key: TileKey, signal: AbortSignal) => Promise<{ pixels: TilePixels; bytes: number } | null>
   api: string
   terrarium: string
   vectorTiles: string

@@ -52,27 +52,50 @@ export function waterV2Sources(): { vertex: string; fragment: string } {
   let f = withCoastalLight(WATER_FRAG)
   f = must(f, 'uniform vec2 flow;\nvarying vec3 vWcS;', 'uniform vec2 flow;\nuniform vec3 reflTones[4];\nuniform vec3 beachLit;\nvarying vec2 vRefl;\nvarying vec3 vWcS;')
   f = must(f, 'void main(){', 'void rpWaterMain(){')
-  // S3: the sky it mirrors takes a little less of the sea (a warm pale horizon greyed the golden sea): richer colour, same sun road
-  f = must(f, 'clamp(0.06 + fres * fresAmt * mix(1.0, 0.3, river), 0.0, 0.7)', 'mix(clamp(0.04 + fres * fresAmt * mix(0.55, 0.3, river), 0.0, 0.38), clamp(0.06 + fres * fresAmt, 0.0, 0.7), lake)')
+  // Richer glassy Fresnel reflection (mirrors sky + subtle mountain/shore tone even when SSR is OFF)
+  f = must(f, 'clamp(0.06 + fres * fresAmt * mix(1.0, 0.3, river), 0.0, 0.7)', 'mix(clamp(0.08 + fres * fresAmt * mix(0.85, 0.42, river), 0.0, 0.72), clamp(0.10 + fres * fresAmt, 0.0, 0.78), lake)')
+  f = must(f, '  float n = n1 * 0.6 + n2 * 0.4;',
+    `  float n3 = 0.5;
+  float n4 = 0.5;
+  if (speed > 0.05) {
+    vec2 rd = vel / speed;
+    vec2 rq = vec2(dot(vW.xz, rd), dot(vW.xz, vec2(-rd.y, rd.x)));
+    n3 = vnoise(rq * vec2(0.46, 1.45) - vec2(speed * time * 0.75, 0.0));
+    n4 = vnoise(rq * vec2(1.05, 2.8) - vec2(speed * time * 1.15, 2.1));
+  } else {
+    vec2 cross3 = vec2(flow.x * 0.5 - flow.y * 0.86, flow.y * 0.5 + flow.x * 0.86);
+    n3 = vnoise(vW.xz * 0.58 - cross3 * time * 0.34);
+    n4 = vnoise(vW.xz * 1.35 + flow * time * 0.46);
+  }
+  // Fade individual wavelets to their mean as they become smaller
+  // than a pixel, especially when viewed across the water at low angles.
+  float waveSpan = max(length(dFdx(vW.xz)), length(dFdy(vW.xz)));
+  float fineWave = 1.0 - smoothstep(0.16, 0.80, waveSpan);
+  n4 = mix(0.5, n4, fineWave);
+  n3 = mix(0.5, n3, 1.0 - smoothstep(0.48, 1.8, waveSpan));
+  float n = n1 * 0.44 + n2 * 0.30 + n3 * 0.16 + n4 * 0.10;`)
+  f = must(f, '  vec3 N = normalize(vec3(((n1 - 0.5) * 0.24 * ripN + tilt.x) * open - vSlope.x, 1.0, ((n2 - 0.5) * 0.24 * ripN + tilt.y) * open - vSlope.y));',
+    `  float fineN = (n3 - 0.5) * 0.17 + (n4 - 0.5) * 0.11;
+  vec3 N = normalize(vec3((((n1 - 0.5) * 0.24 + fineN) * ripN + tilt.x) * open - vSlope.x, 1.0, (((n2 - 0.5) * 0.24 - fineN * 0.82) * ripN + tilt.y) * open - vSlope.y));`)
   f = must(f, '  float streak = 0.0;', '  float streak = 0.0;\n  float riffle = 0.0;')
   f = must(f, '    streak = smoothstep(0.7, 0.82, n2) * smoothstep(2.2, 2.6, speed);',
     `    streak = smoothstep(0.7, 0.82, n2) * smoothstep(2.2, 2.6, speed);
     // S3 riffles: the same two-phase downstream noise (n2: strokes long along the flow) cut in two value steps, a pale crest and a dark trough
-    riffle = (step(0.6, n2) - 0.6 * step(n2, 0.3)) * smoothstep(1.0, 1.8, speed) * (1.0 - streak) * near;`)
+    riffle = (step(0.56, n2 * 0.65 + n1 * 0.35) - 0.6 * step(n2, 0.3)) * smoothstep(0.9, 1.7, speed) * (1.0 - streak) * near;`)
   f = must(f, '  col *= 1.0 + (0.08 * step(0.63, n) - 0.05 * step(n, 0.32)) * close * open;',
-    `  col *= 1.0 + (0.08 * step(0.63, n) - 0.05 * step(n, 0.32)) * close * open;
-  col *= 1.0 + riffle * 0.13;
+    `  col *= 1.0 + (0.10 * step(0.61, n) - 0.06 * step(n, 0.32)) * close * open;
+  col *= 1.0 + riffle * 0.24;
   // S3 shore reflection: the land across the shore, painted in its tone, cut by the ripple bands (zero where nothing rises)
   if (vRefl.x > 0.003) {
     vec3 tone = reflTones[int(vRefl.y + 0.5)];
-    float cutB = mix(0.7, mix(0.5, 1.0, step(0.38, n)), close);
-    col = mix(col, tone, vRefl.x * 0.35 * cutB * open);
+    float cutB = mix(0.72, mix(0.45, 1.0, step(0.36, n)), close);
+    col = mix(col, tone, vRefl.x * 0.42 * cutB * open);
   }`)
   // Keep the sea's swell, moving river highlights and winter ice. On
   // still inland water use continuous normals and short wind strokes.
   f = must(f, '  vec2 tilt =', `  float lake = (1.0 - vSea) * (1.0 - river);
   paneK *= 1.0 - lake;
-  ripN *= 1.0 - lake * 0.19;
+  ripN *= 1.0 - lake * 0.14;
   vec2 tilt =`)
   f = must(f, '  // A lighter band along the bank', `  if (lake > 0.5) {
     // District lake surfaces use shore = depth * 5. Real DEMs are
@@ -86,18 +109,42 @@ export function waterV2Sources(): { vertex: string; fragment: string } {
     col = mix(shoal, basin, 0.14 + 0.86 * dk);
   }
   // A lighter band along the bank`)
-  f = must(f, '  col += vec3(0.06, 0.18, 0.16)', `  caustic *= 1.0 - 0.62 * lake;
-  col += vec3(0.06, 0.18, 0.16)`)
+  f = must(f, '  col += vec3(0.06, 0.18, 0.16) * caustic;', `  caustic *= 1.0 - 0.42 * lake;
+  col += vec3(0.12, 0.30, 0.25) * pow(max(caustic, 0.0), 0.82);`)
+  f = must(f, '  vec3 sky = mix(skyLow, skyMid, smoothstep(0.0, 0.3, R.y));\n  sky = mix(sky, skyTop, smoothstep(0.4, 0.85, R.y));',
+    `  vec3 sky = mix(skyLow, skyMid, smoothstep(0.0, 0.3, R.y));
+  sky = mix(sky, skyTop, smoothstep(0.4, 0.85, R.y));
+  float coastBand = (1.0 - smoothstep(0.04, 0.22, R.y)) * (0.45 + 0.55 * n3) * (1.0 - river * 0.5);
+  sky = mix(sky, mix(reflTones[0], skyLow * 0.58, 0.38), coastBand * 0.42);`)
+  f = must(f, '  col = mix(col, bay * (0.90 + 0.18 * n1), 0.64 * open * smoothstep(0.16, 0.53, sunDir.y));',
+    '  col = mix(col, bay * (0.92 + 0.18 * n1), 0.24 * open * smoothstep(0.16, 0.53, sunDir.y));')
+  f = must(f, 'col = mix(col, vec3(dot(col, vec3(.213,.715,.072))), .13 * open);',
+    'col = mix(col, vec3(dot(col, vec3(.213,.715,.072))), .03 * open);')
+  f = must(f, '  vec3 L = normalize(sunDir);', `  vec3 waterBase = col;
+  vec3 L = normalize(sunDir);`)
   f = must(f, '  col += sunColor * glint', `  if (lake > 0.5) {
     vec2 wind = vec2(dot(vW.xz, flow), dot(vW.xz, vec2(-flow.y, flow.x)));
     float stroke = vnoise(wind * vec2(0.68, 0.10) - vec2(time * 0.28, 0.0));
-    glint = smoothstep(0.73, 0.92, stroke) * smoothstep(0.45, 0.76, n2) * close * 0.32;
+    glint = smoothstep(0.73, 0.92, stroke) * smoothstep(0.45, 0.76, n2) * close * 0.38;
+    float sunPath = pow(max(dot(R, L), 0.0), 36.0) * (0.35 + 0.65 * n2);
+    glint += sunPath * 0.30;
   }
+  glint *= mix(0.14, 1.0, fineWave);
+  col += sunColor * pow(max(dot(R, L), 0.0), 190.0) * (0.28 + 1.15 * n4) * fineWave * open * mix(1.0, 0.35, river);
   col += sunColor * glint`)
+  // Several sun terms overlap at grazing angles. Compress their sum
+  // together to preserve the hue of the reflected light and the water
+  // underneath. Foam and the reflection mask are applied afterwards.
+  f = must(f, '  float wob = (vnoise', `  vec3 sheen = col - waterBase;
+  float glare = max(0.0, max(sheen.r, max(sheen.g, sheen.b)));
+  col = waterBase + sheen / (1.0 + glare * mix(0.95, 0.48, fineWave));
+  float wob = (vnoise`)
+  f = must(f, '  float shoreAmt = max(max(foam * (0.75 + 0.14 * ghibliFoam), crest * mix(0.22, 0.4 + 0.05 * ghibliFoam, vSea) * (1.0 - 0.75 * dioTight)), streak * 0.5) * near * open;',
+    '  float frothy = 0.68 + 0.52 * smoothstep(0.32, 0.78, n3 * 0.6 + n4 * 0.4);\n  float shoreAmt = clamp(max(max(foam * (0.85 + 0.16 * ghibliFoam) * frothy, crest * mix(0.26, 0.48 + 0.08 * ghibliFoam, vSea) * (1.0 - 0.75 * dioTight) * (0.75 + 0.35 * n3)), streak * 0.65) * near * open, 0.0, 1.0);')
   f = must(f, '  col = mix(col, foamColor, shoreAmt);', `  if (lake > 0.5) {
     // A triangle spanning three bank points has no shore gradient.
     // Avoid filling the whole cove with a sheet of bright foam.
-    shoreAmt *= smoothstep(0.02, 0.26, shoreSlope) * (0.18 + 0.28 * n);
+    shoreAmt *= smoothstep(0.02, 0.26, shoreSlope) * (0.24 + 0.36 * n);
   }
   col = mix(col, foamColor, shoreAmt);`)
   f += `

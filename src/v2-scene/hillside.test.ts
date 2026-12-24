@@ -1,7 +1,7 @@
 import { Color } from 'three'
 import { expect, it } from 'vitest'
 import { GEOMETRY } from '../shared/detail'
-import { hillsideCards, hillsidePatch, paintHillside } from './hillside'
+import { hillsideCards, hillsidePatch, mountainCards, paintHillside } from './hillside'
 
 it('varies green slopes continuously in world space without tinting snow or dry ground', () => {
   const samples = Array.from({ length: 200 }, (_, i) => {
@@ -20,9 +20,9 @@ it('varies green slopes continuously in world space without tinting snow or dry 
   }
 })
 
-it('reserves silhouettes only at high detail or above and caps the cost at 1840 triangles', () => {
-  expect(hillsideCards(GEOMETRY.low.treeDensity)).toBe(0)
-  expect(hillsideCards(GEOMETRY.medium.treeDensity)).toBe(0)
+it('scales hillside silhouettes with detail and caps the cost at 1840 triangles', () => {
+  expect(hillsideCards(GEOMETRY.low.treeDensity)).toBe(140)
+  expect(hillsideCards(GEOMETRY.medium.treeDensity)).toBe(240)
   expect(hillsideCards(GEOMETRY.high.treeDensity)).toBe(414)
   expect(hillsideCards(GEOMETRY.epic.treeDensity) * 4).toBe(1840)
 })
@@ -41,5 +41,17 @@ it('warms summer clearings and keeps dry ground and snow unchanged', () => {
     const base = c.clone()
     paintHillside(c, 11, 42, 1, true)
     expect(c).toEqual(base)
+  }
+})
+
+it('reserves a bounded tree budget for mountain relief at every quality level', () => {
+  const b = { minX: 0, maxX: 1500, minZ: 0, maxZ: 1500 }
+  for (const { treeDensity } of Object.values(GEOMETRY)) {
+    const cap = mountainCards(treeDensity, b, x => 700 + x * .2)
+    expect(cap).toBeGreaterThan(0)
+    expect(cap).toBeLessThanOrEqual(1600)
+    expect(mountainCards(treeDensity, b, x => 1400 + x * .01)).toBe(0)
+    expect(mountainCards(treeDensity, b, x => 2500 + x * .2)).toBe(0)
+    expect(mountainCards(treeDensity, b, () => NaN)).toBe(0)
   }
 })

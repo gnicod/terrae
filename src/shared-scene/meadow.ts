@@ -30,8 +30,8 @@ export function bankDrift(sites: MeadowSite[], s: number, side: number, ink: str
   }
 }
 
-const CAP = 96
-const RANGE = 66
+const CAP = 128
+const RANGE = 76
 const BLOCK = 48
 const key = (x: number, z: number) => x * 1000000 + z
 
@@ -50,7 +50,9 @@ function clump() {
       parts.push(part)
     }
   }
-  for (let i = 0; i < 7; i++) {
+  // Spread 128 sites along the road but stay under 8,000 triangles:
+  // three flower heads, two seed heads and one butterfly per site.
+  for (let i = 0; i < 5; i++) {
     const x = (rand() - .5) * 1.36, z = (rand() - .5) * 1.08
     for (let j = 0; j < 5; j++) {
       const a = i + j * 2.4
@@ -93,7 +95,7 @@ function clump() {
 const SWAY = `
 vec3 base = instanceMatrix[3].xyz;
 float phase = dot(base.xz, vec2(.37,.21));
-float reach = 1.0 - smoothstep(44., 60., distance(cameraPosition, base));
+float reach = 1.0 - smoothstep(52., 72., distance(cameraPosition, base));
 if (aPart > 1.5) {
   float t = fieldTime * 1.52 + phase;
   float flap = .55 + .84 * sin(fieldTime * 38. + phase);

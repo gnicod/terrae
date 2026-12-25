@@ -38,3 +38,11 @@ Use a bundler with TypeScript, JSON and module worker support. Keep a single cop
 [Architecture and examples](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE) · [Attribution](NOTICE.md)
 
 Original code and project-generated geometry are AGPL-3.0-only. Applications supply their own licensed geographic data. [RidePlanner](https://github.com/gnicod/rideplanner-app) is one consumer and owns its cycling systems and fictional worlds.
+
+### Optional Epic vegetation and lighting
+
+When creating a World v2 scene, pass `detail: { ...DETAIL_LEVELS.epic, enhancedVegetation: true }`.
+This enables layered tree crowns, windblown roadside grass and softer daylight.
+The switch defaults to off and applies at scene creation only. All other tiers
+ignore it. The cutout atlas is generated in memory from procedural shapes.
+No new assets or changes to world data are required.

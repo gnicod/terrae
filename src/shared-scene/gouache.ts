@@ -599,7 +599,7 @@ export const WIND_UNIFORMS = { windDir: { value: WIND_DIR.clone().normalize() },
  * foot) and tree crowns ('tree': crown and limb vertices only, after bareCrowns). The offset is
  * in world space (a gust rolls across the land), quadratic in height so feet stay planted
  */
-export function windy<M extends THREE.MeshLambertMaterial>(m: M, amp: number, mode: 'plant' | 'tree' | 'card' | 'stand'): M {
+export function windy<M extends THREE.MeshLambertMaterial | THREE.MeshDepthMaterial>(m: M, amp: number, mode: 'plant' | 'tree' | 'card' | 'stand'): M {
   const prev = m.onBeforeCompile
   const prevKey = m.customProgramCacheKey()
   const legacy = engineDebug().weather2Off

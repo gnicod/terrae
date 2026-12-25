@@ -465,6 +465,11 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
   stepLabel.now = 'cover build'
   const flowerGeo = flowerGeometry()
   const tuftGeo = tuftGeometry()
+  if (geometry.enhancedVegetation) {
+    // Small flowers and secondary shoots peek through the windblown grass.
+    flowerGeo.scale(.44, .68, .44)
+    tuftGeo.scale(.62, .56, .62)
+  }
   flowerGeo.name = 'flowers'
   tuftGeo.name = 'plants'
   function* lay(items: Item[], kind: Sector['kind'], size: number, geo: THREE.BufferGeometry, mat: THREE.Material, perTris: number): Steps<void> {
@@ -525,6 +530,7 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
   info.ms = performance.now() - t00
 
   const C = new THREE.Color()
+  const cream = new THREE.Color('#ffedb9'), groundInk = new THREE.Color()
   function* paint(sec: Sector, look: GroundLookHandle): Steps<void> {
     yield* slice()
     const mid = look.lookAt(sec.cx, sec.cz)
@@ -551,7 +557,11 @@ export function* buildCellCover(a: CoverArgs): Steps<CellCover> {
         // Keep a little cream in the seasonal colours outside the regional palettes.
         else if (heads) C.set(heads[Math.min(heads.length - 1, Math.floor(it.k * heads.length))])
         else C.set(mixHex(pickOf(lk.flowers.species, it.k), TEMPERATE_ROW.scree, 0.2))
-      } else C.set(pickOf(lk.tufts, it.k))
+        if (geometry.enhancedVegetation) C.lerp(cream, .29)
+      } else {
+        C.set(pickOf(lk.tufts, it.k))
+        if (geometry.enhancedVegetation) C.lerp(groundInk.set(lk.grass.low), .55)
+      }
       mesh.setColorAt(i, C)
     }
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true

@@ -6,7 +6,7 @@ import { hillsideMarks } from '../shared-scene/hillside-marks'
 let atlas: THREE.DataTexture | undefined
 let users = 0
 
-export function paintedRelief<M extends THREE.MeshLambertMaterial>(land: M, mapped = false): M {
+export function paintedRelief<M extends THREE.MeshLambertMaterial>(land: M, mapped = false, epic = false): M {
   land.flatShading = false
   const marks = atlas ??= hillsideMarks()
   users++
@@ -20,7 +20,7 @@ export function paintedRelief<M extends THREE.MeshLambertMaterial>(land: M, mapp
   land.addEventListener('dispose', release)
   const prior = land.onBeforeCompile
   const key = land.customProgramCacheKey()
-  land.customProgramCacheKey = () => key + '|painted-relief5' + (mapped ? '|stone' : '')
+  land.customProgramCacheKey = () => key + '|painted-relief5' + (mapped ? '|stone' : '') + (epic ? '|meadow' : '')
   land.onBeforeCompile = (sh, renderer) => {
     prior.call(land, sh, renderer)
     sh.uniforms.reliefMarks = { value: marks }
@@ -140,6 +140,15 @@ float prNoise(vec2 p) {
       float flakes = .5;
       if (nearK > .005) {
         vec4 micro = texture2D(reliefMarks, p.xz * .24 + vec2(.11,-.16) * p.y);
+        ${epic ? `
+        // Short, wind-combed strokes continue through the mown gaps.
+        // Mip filtering and the distance fade keep them quiet in motion.
+        vec2 weave = mat2(.92, -.28, .36, .51) * p.xz + .19 * tuft.rg;
+        vec4 cut = texture2D(reliefMarks, weave);
+        float stalk = smoothstep(.33, .71, cut.b * .54 + cut.a * .46);
+        float turfMask = nearK * (1. - snow) * (1. - rockMask) * grass;
+        dabs *= mix(vec3(1.), mix(vec3(.71,.81,.74), vec3(1.34,1.19,.88), stalk), turfMask);
+        relGrad += (cut.ba - .5) * (.22 * turfMask);` : ''}
         flakes = micro.g;
         float microVar = (micro.a - .5) * .26 + (micro.b - .5) * .16;
         dabs *= 1. + microVar * nearK * (1. - snow * .65);

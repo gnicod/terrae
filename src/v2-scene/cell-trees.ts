@@ -20,6 +20,7 @@ import { monthForPick, pickOf, SEASONS_ALL, treeLook, type Season, type SeasonLo
 import { phenology } from '../shared/phenology'
 import { MID_MONTH_DAY, phenoGroupOf, phenoTreeLook, type SeasonTreeLooks } from '../shared/tree-pheno'
 import type { TreeSite } from '../v2/cell-flora'
+import { canopyAtlas, canopyGeometry, hasCanopy } from './epic-canopy'
 import { upNormals } from './gpu-compact'
 
 /** Instanced meshes (draw calls) of full trees a cell may hold */
@@ -29,6 +30,8 @@ export interface TreeMats {
   tree: THREE.Material
   /** The tree material with the near/far cross-fade (P16): the full trees of a cell, which carry aFade */
   treeLod: THREE.Material
+  canopy?: THREE.MeshLambertMaterial
+  canopyDepth?: THREE.MeshDepthMaterial
   depth: THREE.Material
   card: THREE.Material
   species(sp: Species): THREE.BufferGeometry
@@ -38,11 +41,13 @@ export interface TreeMats {
 }
 
 /** The materials and species geometries every cell shares (made once, their shaders compile at the first cell) */
-export function createTreeMats(): TreeMats {
+export function createTreeMats(epic = false): TreeMats {
   // L2: the crown light (baked base-to-top shade, sun-side wrap, rim) on every tree material; ?w3dshade=off draws them as before
   const lit = <M extends THREE.Material>(m: M, mode: 'tree' | 'card' | 'plain' = 'tree'): M => (crownLightOn() ? wrapRamp(crownLight(m, mode), false) : m)
   const tree = lit(windy(snowy(bareCrowns(tintWhiteOnly(new THREE.MeshLambertMaterial({ vertexColors: true }))), 0.32, snowCaps()), 0.0011, 'tree'), 'plain')
-  const treeLod = lit(lodFade(windy(snowy(bareCrowns(tintWhiteOnly(new THREE.MeshLambertMaterial({ vertexColors: true }))), 0.32, snowCaps()), 0.0011, 'tree')))
+  const foliage = (material: THREE.MeshLambertMaterial) =>
+    lit(lodFade(windy(snowy(bareCrowns(tintWhiteOnly(material)), .32, snowCaps()), .0011, 'tree')))
+  const treeLod = foliage(new THREE.MeshLambertMaterial({ vertexColors: true }))
   // One filtered lookup on the near canopy. Use the same pigment map as
   // v1 and keep the far cards and legacy comparison shaders untouched.
   if (!weather2Off() && !nightOff()) {
@@ -67,7 +72,29 @@ export function createTreeMats(): TreeMats {
       mat.customProgramCacheKey = () => key + '-leaf-paint'
     }
   }
+  // Cutouts share one material between levels. The depth pass samples the
+  // same mask and gust phase, so the gaps also break up the road shadow.
+  const canopy = epic ? foliage(new THREE.MeshLambertMaterial({
+    vertexColors: true, map: canopyAtlas(), alphaTest: .39, side: THREE.DoubleSide,
+  })) : undefined
+  if (canopy) {
+    canopy.userData.shared = true
+    const prior = canopy.onBeforeCompile
+    const key = canopy.customProgramCacheKey()
+    canopy.onBeforeCompile = (sh, renderer) => {
+      prior.call(canopy, sh, renderer)
+      // Sprays carry outward normals on both sides, like a volume of leaves.
+      sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>',
+        '#include <normal_fragment_begin>\nnormal *= faceDirection;')
+      sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+        float leafLuma = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722));
+        diffuseColor.rgb = mix(diffuseColor.rgb, leafLuma * vec3(1.02, 1., .87), .17);`)
+    }
+    canopy.customProgramCacheKey = () => key + '-sprays'
+  }
   const depth = bareDepth()
+  const canopyDepth = canopy ? windy(bareDepth(), .0011, 'tree') : undefined
+  if (canopyDepth) canopyDepth.userData.shared = true
   const card = lit(windy(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }), 0.0011, 'card'), 'card')
   shapeTreeCards(card)
   for (const m of [tree, treeLod, depth, card]) m.userData.shared = true
@@ -76,21 +103,26 @@ export function createTreeMats(): TreeMats {
   return {
     tree,
     treeLod,
+    canopy,
+    canopyDepth,
     depth,
     card,
     species: (sp) => {
       let g = geos.get(sp)
-      if (!g) geos.set(sp, (g = speciesGeometry(sp)))
+      if (!g) geos.set(sp, (g = canopy && hasCanopy(sp) ? canopyGeometry(sp) : speciesGeometry(sp)))
       return g
     },
     speciesLow: (sp) => {
       let g = lows.get(sp)
-      if (!g) lows.set(sp, (g = speciesGeometryLow(sp, SPECIES[sp].needles)))
+      if (!g) lows.set(sp, (g = canopy && hasCanopy(sp) ? canopyGeometry(sp, true) : speciesGeometryLow(sp, SPECIES[sp].needles)))
       return g
     },
     dispose: () => {
       tree.dispose()
       treeLod.dispose()
+      canopy?.map?.dispose()
+      canopy?.dispose()
+      canopyDepth?.dispose()
       depth.dispose()
       card.dispose()
       for (const g of geos.values()) g.dispose()
@@ -353,7 +385,7 @@ export function* buildCellTrees(sites: readonly TreeSite[], mats: TreeMats): Ste
     const sy = t.s * (.9 + t.k * .3) * site.height / model.height
     Q.setFromAxisAngle(UP, t.rot)
     P.set(t.x, t.y - 0.3, t.z)
-    M.compose(P, Q, S.set(sc, sy, sc))
+    M.compose(P, Q, S.set(sc, sy, mats.canopy && hasCanopy(sp) ? sc * (.78 + .22 * t.k) : sc))
     M.toArray(mat, i * 16)
     xs[i] = t.x
     zs[i] = t.z
@@ -368,10 +400,11 @@ export function* buildCellTrees(sites: readonly TreeSite[], mats: TreeMats): Ste
     g.setAttribute('aBare', bare)
     const fadeA = new THREE.InstancedBufferAttribute(new Float32Array(cap).fill(lodKind === 'near' ? 1 : -2), 1)
     g.setAttribute('aFade', fadeA)
-    const m = new THREE.InstancedMesh(g, mats.treeLod, cap)
+    const surface = src.hasAttribute('uv') && mats.canopy ? mats.canopy : mats.treeLod
+    const m = new THREE.InstancedMesh(g, surface, cap)
     m.userData.kind = 'trees'
     m.userData.lod = lodKind
-    m.customDepthMaterial = mats.depth
+    m.customDepthMaterial = surface === mats.canopy ? mats.canopyDepth : mats.depth
     m.matrixAutoUpdate = false
     m.frustumCulled = true
     m.setColorAt(0, new THREE.Color('#ffffff'))

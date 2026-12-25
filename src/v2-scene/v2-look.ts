@@ -144,12 +144,13 @@ const SHADOW_RANGE_M = 899
  * trunks float clear of their shadows) and the normal bias is 1.2 texels (acne on the flat-shaded facets at a low sun, without
  * lifting a 0.3 m trunk off its shadow)
  */
-export function shadowBox(sun: THREE.DirectionalLight, d: Pick<DetailLevel, 'shadowMap' | 'shadowReachM'>): void {
+export function shadowBox(sun: THREE.DirectionalLight, d: Pick<DetailLevel, 'shadowMap' | 'shadowReachM'>, enhanced = false): void {
   sun.shadow.mapSize.set(d.shadowMap, d.shadowMap)
   const r = d.shadowReachM
   Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 1, far: 900 })
   sun.shadow.camera.updateProjectionMatrix()
-  sun.shadow.bias = -0.3 / SHADOW_RANGE_M
+  sun.shadow.radius = enhanced ? 2.3 : 1
+  sun.shadow.bias = (enhanced ? -.15 : -.3) / SHADOW_RANGE_M
   sun.shadow.normalBias = 1.2 * shadowTexel(d)
   // A new map size needs a new map
   if (sun.shadow.map && sun.shadow.map.width !== d.shadowMap) {

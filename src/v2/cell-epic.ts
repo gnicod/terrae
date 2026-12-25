@@ -16,7 +16,10 @@ export const GRASS_M2 = 4
 export const CELL_MAX_GRASS = 12_000
 /** Sectors of the grass, metres: the frustum and the distance rule drop what the rider cannot see */
 export const GRASS_SECTOR_M = 120
-/** Triangles of one tuft (v1's three crossed blades) */
+export const MEADOW_SECTOR_M = 48
+/** Bent ribbons, each a tapered base quad and a pointed tip. */
+export const GRASS_BLADES = 6
+export const MEADOW_TRIS = 3 * GRASS_BLADES + 6
 export const GRASS_TRIS = 6
 /** Metres of road the ledger-side price counts (as the ground cover: the rider sees about this much at once) */
 export const GRASS_WINDOW_M = 260
@@ -44,21 +47,23 @@ export function grassWant(roadM: number, density: number): number {
   return Math.min(CELL_MAX_GRASS, Math.round((roadM * 2 * GRASS_REACH_M * density) / GRASS_M2))
 }
 
-/** The share of a sector's tufts drawn at a distance: all within 60 m, none past 230 m (v1 culls the chunk at about 290 m) */
-export function grassReach(d: number): number {
-  return d <= 60 ? 1 : d >= 230 ? 0 : 1 - (d - 60) / 170
+/** The share of a sector's tufts drawn at a distance: the simpler meadow layer takes over at distance */
+export function grassReach(d: number, enhanced = false): number {
+  if (!enhanced) return d <= 60 ? 1 : d >= 230 ? 0 : 1 - (d - 60) / 170
+  return d <= 32 ? 1 : d >= 110 ? 0 : 1 - (d - 32) / 78
 }
 
 /** What the ledger is charged: the window of the run in view (the rest is never drawn together) */
-export function grassPriced(tufts: number, roadM: number): number {
+export function grassPriced(tufts: number, roadM: number, enhanced = false): number {
+  if (enhanced) return Math.round(tufts * MEADOW_TRIS * Math.min(1, 180 / Math.max(1, roadM)))
   return Math.round(tufts * GRASS_TRIS * Math.min(1, GRASS_WINDOW_M / Math.max(1, roadM)))
 }
 
 /**
- * Tufts along the runs: uniform in the strip 0.9 to 0.9 + reach m off the road's edge on both sides; `ok` is the cell's whole rule
+ * Tufts along the runs: weighted toward the verge in the strip 0.9 to 0.9 + reach m off the road's edge on both sides; `ok` is the cell's whole rule
  * (grass, meadow or farm ground, in the cell, clear of roads and houses, not water). Deterministic from `seed`
  */
-export function* tuftSitesSteps(runs: ReadonlyArray<GrassRun>, o: { density: number; seed: number; ok: (x: number, z: number) => boolean; cap?: number }): Generator<void, Tuft[], unknown> {
+export function* tuftSitesSteps(runs: ReadonlyArray<GrassRun>, o: { density: number; seed: number; ok: (x: number, z: number) => boolean; cap?: number; enhanced?: boolean }): Generator<void, Tuft[], unknown> {
   const runM = runs.reduce((s, r) => s + r.track.total, 0)
   const cap = Math.min(o.cap ?? CELL_MAX_GRASS, grassWant(runM, o.density))
   const out: Tuft[] = []
@@ -74,19 +79,32 @@ export function* tuftSitesSteps(runs: ReadonlyArray<GrassRun>, o: { density: num
       const s = rnd() * L
       const p = trackAt(run.track, s)
       const [tx, tz] = tangentAt(run.track, s)
-      const off = (rnd() < 0.5 ? -1 : 1) * (run.half + 0.9 + rnd() * GRASS_REACH_M)
+      // Keep the existing instance cap. Spend four out of five candidates
+      // along the shoulder, leaving occasional clumps further into fields.
+      const side = rnd() < .5 ? -1 : 1
+      const u = rnd()
+      const gap = !o.enhanced ? .9 + u * GRASS_REACH_M : 1.05 + (u < .8 ? (u / .8) ** 2 * 3.8 : (u - .8) * 5 * (GRASS_REACH_M - .15))
+      const off = side * (run.half + gap)
       const x = p.x - tz * off
       const z = p.z + tx * off
       if (!o.ok(x, z)) continue
-      const sc = 0.7 + rnd() * 0.9
-      out.push({ x, z, yaw: rnd() * Math.PI * 2, sx: sc, sy: sc * (0.8 + rnd() * 0.5), k: rnd() })
+      if (!o.enhanced) {
+        const sc = .7 + rnd() * .9
+        out.push({ x, z, yaw: rnd() * Math.PI * 2, sx: sc, sy: sc * (.8 + rnd() * .5), k: rnd() })
+        continue
+      }
+      // The road is mown. Height and lean vary together over several metres.
+      const patch = .5 + .25 * Math.sin(.71 * x + .32 * z) + .25 * Math.sin(.54 * z - .39 * x)
+      const cut = Math.min(1, .52 + (gap - 1) * .45)
+      const sy = (.58 + rnd() * .54 + patch * .52) * cut
+      out.push({ x, z, yaw: rnd() * Math.PI * 2, sx: .79 + rnd() * .55, sy, k: rnd() })
     }
   }
   return out
 }
 
 /** tuftSitesSteps run to the end (tests, tools) */
-export function tuftSites(runs: ReadonlyArray<GrassRun>, o: { density: number; seed: number; ok: (x: number, z: number) => boolean; cap?: number }): Tuft[] {
+export function tuftSites(runs: ReadonlyArray<GrassRun>, o: { density: number; seed: number; ok: (x: number, z: number) => boolean; cap?: number; enhanced?: boolean }): Tuft[] {
   const g = tuftSitesSteps(runs, o)
   for (;;) {
     const r = g.next()

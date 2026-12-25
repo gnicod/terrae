@@ -18,8 +18,8 @@ import { gradeAt, trackAt } from '../shared/route-track'
 import { localProjection } from '../shared/projection'
 import { restPose, createGroundQuery, GroundRay, groundCellOf, pointInto, type VehicleGround } from '../engine'
 import { ASPHALT_CRR, reviewSurface, routeSurface, type RouteSurface, type SurfaceStretch } from '../shared/surface'
-import type { CellEpicInfo } from './cell-epic'
 import { GRASS_UNIFORMS } from '../shared-scene/epic-scene'
+import type { CellEpicInfo } from './cell-epic'
 import { cellIndexOf, cellKey, cellOf, nearestCellKey, type CellId } from '../v2/cells'
 import { netClock } from '../v2/net-clock'
 import { RouteStreamPolicy } from '../engine'
@@ -37,7 +37,7 @@ import { CENTRE_WHITE, centreTintAt } from '../v2/centre-tint'
 import { createCellBuilder, type CellRepaint, type CellTerrainInfo } from './cell-builder'
 import { setGroundDetail } from './ground-detail'
 import type { CellVegetationInfo } from './cell-vegetation'
-import { LOD_NEAR_RESERVE_TRIS } from './cell-trees'
+import { LOD_NEAR_CELL_MAX, LOD_NEAR_RESERVE_TRIS } from './cell-trees'
 import { BLD_LOD_RESERVE_TRIS } from './cell-buildings'
 import { GroundData } from './ground-sources'
 import { BlobCellStore, BlobExtrasData, BlobGroundData, apiBlobSource, httpBlobSource } from './blob-data'
@@ -339,6 +339,9 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   // ratio, fog, sun shadow and post pass
   installLookFog()
   let det = opts.detail ?? DETAIL_LEVELS.medium
+  // Match the lifetime of the streamed geometry. A live tier change must not
+  // leave the old trees with the new lighting, or rebuild an active ride.
+  const enhanced = det.tier === 'epic' && det.enhancedVegetation === true
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
   // Synchronous program logs stall first use on integrated graphics.
   if (renderer.debug) renderer.debug.checkShaderErrors = debug.hooks
@@ -358,7 +361,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   // The sun's shadow map at the tier's size and reach about the rider (v1 world-scene.ts); Epic soft-edged
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = det.tier === 'high' || det.tier === 'ultra' || det.tier === 'epic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
-  shadowBox(sun, det)
+  shadowBox(sun, det, enhanced)
   // The draw budgets read the scene pass alone: the shadow pass is counted apart (it runs inside renderer.render), the post
   // passes after the scene pass (PostPipeline.onScene). The headless harness has no shadow pass and no GL for the post pass
   renderer.info.autoReset = false
@@ -618,7 +621,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     }
     return routeCellsR0
   }
-  const builder = createCellBuilder(store, worker, { conform: !debug.conformOff, refine: !debug.refineOff, extras: extrasOn ? { data: extrasData, detailWalls: !!walls, lean: !richBase(opts.detail ?? { tier: 'low' }) } : undefined, budget: budgetOn ? { ledger, routeDist: (x, z, r) => routeDistR(x, z, r), route: () => routeFrame(), routeGaps: (b) => routeGapLines(b) } : undefined, route: () => routeLife(), ground: { look, data: ground }, buildingsEnv: look.env, sunDir: sun.position.clone().normalize(), water: !debug.waterOff, buildings: !debug.buildingsOff, trees: !debug.treesOff, geometry: opts.detail ? GEOMETRY[opts.detail.tier] : GEOMETRY.low,
+  const builder = createCellBuilder(store, worker, { conform: !debug.conformOff, refine: !debug.refineOff, extras: extrasOn ? { data: extrasData, detailWalls: !!walls, lean: !richBase(opts.detail ?? { tier: 'low' }) } : undefined, budget: budgetOn ? { ledger, routeDist: (x, z, r) => routeDistR(x, z, r), route: () => routeFrame(), routeGaps: (b) => routeGapLines(b) } : undefined, route: () => routeLife(), ground: { look, data: ground }, buildingsEnv: look.env, sunDir: sun.position.clone().normalize(), water: !debug.waterOff, buildings: !debug.buildingsOff, trees: !debug.treesOff, geometry: enhanced ? { ...GEOMETRY.epic, enhancedVegetation: true } : opts.detail ? GEOMETRY[opts.detail.tier] : GEOMETRY.low,
     // GP3: the R1 cell an R0 build replaces (its terrain is the surface the geomorph starts from)
     outgoing: debug.geomorph ? (c) => { const g = liveGroups.get(cellKey(c)); return g && g.ring === 1 ? g.group : null } : undefined })
   const live = new Map<string, CellData>()
@@ -972,7 +975,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
   ledger.worldFixed = () => {
     const r1: number[] = []
     for (const g of liveGroups.values()) if (g.ring === 1) r1.push(meshTris(g.group))
-    return Math.max(far.stats().tris, FAR_GUESS) + LOD_NEAR_RESERVE_TRIS + BLD_LOD_RESERVE_TRIS + meshTris(overlay.group) + meshTris(traffic.mesh) + meshTris(crowdGroup) + (race ? race.tris() : 0) + r1Estimate(r1)
+    return Math.max(far.stats().tris, FAR_GUESS) + (enhanced ? LOD_NEAR_CELL_MAX * 525 : LOD_NEAR_RESERVE_TRIS) + BLD_LOD_RESERVE_TRIS + meshTris(overlay.group) + meshTris(traffic.mesh) + meshTris(crowdGroup) + (race ? race.tris() : 0) + r1Estimate(r1)
   }
   const actor = plugin?.createActor(scene, groundQ.floorAt, (opts.detail ?? DETAIL_LEVELS.medium).hiPolyRiders ? 2.5 : 1,
     groundQ.drawnAt, ot.track, Math.min(ot.track.total, startM), roadY)
@@ -1165,13 +1168,15 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     }
     return null
   }
+  const skyBounce = new THREE.Color('#c6d6de')
   const pushAir = () => {
     const base = lightNow
     if (!base) return
     const airM = air.modify(base)
     const m = tuneThemeLight(airM, themeNow, NIGHT_UNIFORMS.night.value)
-    if (m !== base || airDirty) {
+    if (m !== base || airDirty || enhanced) {
       hemi.color.copy(m.hemiSky)
+      if (enhanced) hemi.color.lerp(skyBounce, .52 * Math.min(1, Math.max(0, (m.el - 5) / 24)) * (1 - NIGHT_UNIFORMS.night.value))
       hemi.groundColor.copy(m.hemiGround)
       hemi.intensity = m.hemiI * Math.PI
       sun.color.copy(m.sun)
@@ -1195,7 +1200,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
     ROAD_SUN_TINT.value.copy(m.sun)
     ROAD_SUN_TINT.low.value = lowSunShare(m.el) * Math.max(0, 1 - NIGHT_UNIFORMS.night.value)
     // S1: the part's painted light (shadow tone, key, rim, clouds) from the light as the biome has modified it, so it eases with it
-    publishGrade(m, BIOME_AIR_UNIFORMS.airShadow.value, BIOME_AIR_UNIFORMS.airAmt.value, NIGHT_UNIFORMS.night.value)
+    publishGrade(m, BIOME_AIR_UNIFORMS.airShadow.value, BIOME_AIR_UNIFORMS.airAmt.value, NIGHT_UNIFORMS.night.value, enhanced)
     // S3: the water under the same light (v2 never fed it one: it was midday at every hour), the air's sea colour and the shore tones
     setWaterV2(builder.waterMaterial, m, air.state)
     // LV3: the far sea takes the near open sea's colour (far cities on: the far sea material reads these)
@@ -2226,7 +2231,7 @@ export function buildWorldV2(stage: HTMLElement, points: readonly RoutePoint[], 
       det = d
       ledger.setCaps(policy.caps(d.tier))
       renderer.shadowMap.type = d.tier === 'epic' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap
-      shadowBox(sun, d)
+      shadowBox(sun, d, enhanced)
       sky.setFogDistances(d.fogNearM, d.fogFarM)
       post.setEpic(d.tier === 'epic')
       post.setReflections(d.tier === 'high' || d.tier === 'ultra' || d.tier === 'epic')

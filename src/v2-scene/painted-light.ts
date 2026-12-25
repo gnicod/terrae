@@ -132,8 +132,15 @@ export const GRADE_STATE: { part: string; key: THREE.Color; shadow: THREE.Color;
 }
 
 /** Publishes a light's grade into the shared uniforms (called with the biome-modified light every time the light or the air moves) */
-export function publishGrade(l: Light, airShadow: THREE.Color, airAmt: number, night = 0): GradeValues {
+export function publishGrade(l: Light, airShadow: THREE.Color, airAmt: number, night = 0, epic = false): GradeValues {
   const g = gradeFor(l, airShadow, airAmt, night)
+  if (epic) {
+    // Keep the low-sun palette and night transition. In daylight the sky
+    // fill already cools the scene, so give the shadows more neutral bounce.
+    const daylight = (1 - night) * sstep(3, 25, l.el)
+    g.shadow.lerp(new THREE.Color(1, 1, 1), .62 * daylight)
+    g.key.lerp(new THREE.Color(1.09, 1, .84), .56 * daylight)
+  }
   const u = GRADE_UNIFORMS
   u.gdShadow.value.copy(g.shadow)
   u.gdKey.value.copy(g.key)

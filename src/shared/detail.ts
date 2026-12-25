@@ -55,6 +55,8 @@ export interface DetailLevel {
    * caps on near houses, and the high-poly rider, bike and racers
    */
   grassDensity: number
+  /** Opt in at world creation to layered vegetation and softer daylight on Epic. */
+  enhancedVegetation?: boolean
   rocks: boolean
   strata: boolean
   houseFrames: boolean
@@ -63,7 +65,7 @@ export interface DetailLevel {
   budget: { calls: number; tris: number }
 }
 
-export type DetailGeometry = Pick<DetailLevel, 'terrainDensity' | 'treeDensity' | 'houseDensity' | 'flowerDensity' | 'lifeDensity' | 'drawDistance' | 'grassDensity' | 'rocks' | 'strata' | 'houseFrames' | 'hiPolyRiders'>
+export type DetailGeometry = Pick<DetailLevel, 'terrainDensity' | 'treeDensity' | 'houseDensity' | 'flowerDensity' | 'lifeDensity' | 'drawDistance' | 'grassDensity' | 'enhancedVegetation' | 'rocks' | 'strata' | 'houseFrames' | 'hiPolyRiders'>
 /**
  * Picked against the tier budgets below under SwiftShader (review tool --detail), High kept
  * sane for an Adreno 740 (Samsung S23) until real-device fps come in: denser trees and flowers

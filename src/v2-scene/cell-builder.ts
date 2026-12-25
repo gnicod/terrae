@@ -147,7 +147,7 @@ export function groundColour(out: THREE.Color, alt: number, ny: number, code: nu
 const hasSpeckle = (g: DetailGeometry): boolean => g.terrainDensity >= GEOMETRY.medium.terrainDensity
 
 /** The terrain material painted with roads from a distance raster (R1): asphalt mixed in where the raster says road */
-function paintedTerrainMaterial(field: DistanceFieldData, strata: boolean, speckle: boolean): { material: THREE.MeshLambertMaterial; texture: THREE.DataTexture } {
+function paintedTerrainMaterial(field: DistanceFieldData, strata: boolean, speckle: boolean, enhanced = false): { material: THREE.MeshLambertMaterial; texture: THREE.DataTexture } {
   const { nx, nz, cell, d } = field
   const bytes = new Uint8Array(nx * nz)
   for (let i = 0; i < bytes.length; i++) bytes[i] = Math.round(255 * Math.max(0, Math.min(1, 0.5 - d[i] / cell)))
@@ -174,7 +174,7 @@ function paintedTerrainMaterial(field: DistanceFieldData, strata: boolean, speck
   }
   material.customProgramCacheKey = () => 'v2-paint'
   // LV3: the town ground from the near map (far cities on)
-  return { material: urbanGround(shadeTerrain(material, strata, speckle)), texture }
+  return { material: urbanGround(shadeTerrain(material, strata, speckle, enhanced)), texture }
 }
 
 /** A promise that stops being waited for after ms (the work goes on) */
@@ -315,7 +315,7 @@ export function roadPaintSamples(geometry: DetailGeometry, parcels: boolean) {
   const shape = sampleGeometry(true)
   const textures: THREE.Texture[] = []
   const meshes = (parcels ? [false, true] : [false]).map(farm => {
-    const { material, texture } = paintedTerrainMaterial(field, geometry.strata, hasSpeckle(geometry))
+    const { material, texture } = paintedTerrainMaterial(field, geometry.strata, hasSpeckle(geometry), geometry.enhancedVegetation)
     textures.push(texture)
     if (farm) {
       const parcel = createParcelRaster({ nx: 1, nz: 1, minX: 0, minZ: 0, step: PARCEL_STEP_R1_M })
@@ -351,7 +351,7 @@ const BLD_PER_FOOTPRINT = 100
 
 export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, opts: { conform?: boolean; refine?: boolean; sunDir?: THREE.Vector3; water?: boolean; buildings?: boolean; buildingsEnv?: BuildingsEnv; ground?: { look: GroundLookHandle; data: GroundData }; trees?: boolean; geometry?: DetailGeometry; budget?: CellBudgetWiring; extras?: CellExtrasWiring; route?: () => LifeArgs['route']; outgoing?: (cell: CellId) => THREE.Group | null } = {}): CellBuilderHandle {
   const shared: Shared = {
-    terrain: urbanGround(shadeTerrain(new THREE.MeshLambertMaterial({ vertexColors: true }), (opts.geometry ?? GEOMETRY.low).strata, hasSpeckle(opts.geometry ?? GEOMETRY.low))),
+    terrain: urbanGround(shadeTerrain(new THREE.MeshLambertMaterial({ vertexColors: true }), (opts.geometry ?? GEOMETRY.low).strata, hasSpeckle(opts.geometry ?? GEOMETRY.low), opts.geometry?.enhancedVegetation)),
     road: createRoadMaterial(),
     water: makeWaterV2(opts.sunDir),
     house: createHouseMaterial(),
@@ -369,21 +369,22 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
   }
   const morphMaterial = (): THREE.MeshLambertMaterial => {
     if (!morphTerrain) {
-      morphTerrain = withGeomorph(shadeTerrain(new THREE.MeshLambertMaterial({ vertexColors: true }), geometry.strata, hasSpeckle(geometry)))
+      morphTerrain = withGeomorph(shadeTerrain(new THREE.MeshLambertMaterial({ vertexColors: true }), geometry.strata, hasSpeckle(geometry), geometry.enhancedVegetation))
       morphTerrain.userData.shared = true
     }
     return morphTerrain
   }
   shared.water.userData.shared = true
   const geometry = opts.geometry ?? GEOMETRY.low
-  const treeMats: TreeMats | null = opts.trees === false ? null : createTreeMats()
+  const epicFoliage = geometry.enhancedVegetation === true
+  const treeMats: TreeMats | null = opts.trees === false ? null : createTreeMats(epicFoliage)
   // The life of the cells: one animated material for all (the animation runs in its vertex shader)
   const lifeMat: THREE.Material | null = opts.trees === false ? null : LIFE_KIT.lifeMaterial((p) => new THREE.MeshLambertMaterial(p))
   if (lifeMat) lifeMat.userData.shared = true
   const fieldMats: FieldMats | null = opts.trees === false ? null : createFieldMats()
   const coverMats: CoverMats | null = opts.trees === false ? null : createCoverMats()
   // P13b: v1's Epic rocks, grass tufts and crop strips (nothing is made on a tier without them)
-  const epicMats: EpicMats | null = opts.trees === false || !(geometry.rocks || geometry.grassDensity > 0 || geometry.treeDensity >= STRIPS_FROM_DENSITY) ? null : createEpicMats()
+  const epicMats: EpicMats | null = opts.trees === false || !(geometry.rocks || geometry.grassDensity > 0 || geometry.treeDensity >= STRIPS_FROM_DENSITY) ? null : createEpicMats(treeMats?.canopy?.map)
   const extrasMats = opts.extras ? createExtrasMats() : null
   // Keep the program references alive between streaming cells. Otherwise
   // releasing the last road tile also evicts its compiled program.
@@ -755,7 +756,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
     let material: THREE.Material = morph ? morphMaterial() : shared.terrain
     let painted: ReturnType<typeof paintedTerrainMaterial> | null = null
     if (ring === 1 && fieldData) {
-      painted = paintedTerrainMaterial(fieldData, geometry.strata, hasSpeckle(geometry))
+      painted = paintedTerrainMaterial(fieldData, geometry.strata, hasSpeckle(geometry), geometry.enhancedVegetation)
       material = painted.material
       g.addEventListener('dispose', () => painted?.texture.dispose())
     }
@@ -770,7 +771,7 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       parcelInfo.bytes = parcelRaster.bytes.length
       parcelRaster.texture.needsUpdate = true
       parcelInfo.fillMs = +rasterTime.ms.toFixed(2)
-      const own = urbanGround(shadeTerrain(new THREE.MeshLambertMaterial({ vertexColors: true }), geometry.strata, hasSpeckle(geometry)))
+      const own = urbanGround(shadeTerrain(new THREE.MeshLambertMaterial({ vertexColors: true }), geometry.strata, hasSpeckle(geometry), geometry.enhancedVegetation))
       material = withParcels(painted ? painted.material : morph ? withGeomorph(own) : own, parcelRaster)
       const tex = parcelRaster.texture
       g.addEventListener('dispose', () => tex.dispose())
@@ -1127,7 +1128,10 @@ export function createCellBuilder(store: CellDataStore, worker: WorldV2Client, o
       for (const t of vegetation?.sites ?? []) {
         if (!t.full) continue
         const info = SPECIES[t.sp]
-        if (info.height >= 2) discs.push([t.x, t.z, info.crownR * t.s * POOL_CROWN_K, info.height >= 6 ? POOL_CROWN_DEPTH.tall : POOL_CROWN_DEPTH.low])
+        if (info.height < 2) continue
+        const reach = info.crownR * t.s * POOL_CROWN_K * (epicFoliage ? 1.15 : 1)
+        const depth = info.height < 6 ? POOL_CROWN_DEPTH.low : epicFoliage ? .67 : POOL_CROWN_DEPTH.tall
+        discs.push([t.x, t.z, reach, depth])
       }
       const rects: PoolRect[] = (reuse?.standing.all() ?? []).map((r) => ({ cx: r.cx, cz: r.cz, ux: r.ux, uz: r.uz, w: r.w, d: r.d, reach: POOL_WALL_M, depth: POOL_WALL_DEPTH }))
       yield* contactAOSteps(ao, discs, rects)

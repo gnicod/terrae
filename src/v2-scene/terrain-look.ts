@@ -271,7 +271,7 @@ export function withGroundDetail<M extends THREE.MeshLambertMaterial>(m: M, o: G
 }
 
 /** The near cells' ground: strata (Epic: full beds, else interpolated beds), facets, baked AO and the alpenglow, in v1's order */
-export function shadeTerrain<M extends THREE.MeshLambertMaterial>(m: M, strata: boolean, speckle = true): M {
+export function shadeTerrain<M extends THREE.MeshLambertMaterial>(m: M, strata: boolean, speckle = true, enhanced = false): M {
   // Dev A/B (w3ddev only): ?w3dshade=off draws the ground as before P3 (smooth Lambert, baked AO only)
   if (shadeOff()) return withBakedAO(m)
   m.userData.paintLand = true
@@ -281,7 +281,7 @@ export function shadeTerrain<M extends THREE.MeshLambertMaterial>(m: M, strata: 
   // Keep the map's own cover colours, roads and seasonal snow underneath.
   if (engineDebug().paintedRelief && !groundDetailOff()) {
     const meadow = withGroundDetail(m, { noise: false, speckle: false, mown: true, slope: true, crease: true })
-    return withAlpenglow(withBakedAO(wrapRamp(paintedRelief(withWindWaves(meadow), true))))
+    return withAlpenglow(withBakedAO(wrapRamp(paintedRelief(withWindWaves(meadow), true, enhanced))))
   }
   const base = strata ? strataGround(m) : withStrataLite(m)
   const mode = groundDetailMode()

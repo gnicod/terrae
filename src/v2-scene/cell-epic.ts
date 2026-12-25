@@ -1,8 +1,8 @@
-// World v2 Epic ground of a cell (job P13b): v1's grass tufts along the rider's road, rock outcrops on steep or rocky ground and crop
+// World v2 Epic ground of a cell: grass tufts along the rider's road, rock outcrops on steep or rocky ground and crop
 // strips on the farmland polygons. Placement is lib/world-v2/cell-epic.ts (pure); this lays it on the drawn ground, clear of roads,
-// houses and water, with v1's geometry and wind (epic-scene.ts: tuftGeometry, grassMaterial, rockGeometry, GRASS_UNIFORMS ticked by
-// the world's frame), tinted by the season. Tufts in sectors (the distance rule sets the instance count), rocks one instanced mesh,
-// strips one vertex-coloured mesh. Tiers: rocks where GEOMETRY.rocks, tufts where grassDensity > 0, strips from High up.
+// houses and water. The tufts share the trees' gust clock and the season's ground palette.
+// Tufts in sectors (the distance rule sets the instance count), rocks one instanced mesh,
+// strips one vertex-coloured mesh. Tiers: rocks where GEOMETRY.rocks, tufts where grassDensity > 0, strips from Low up.
 import * as THREE from 'three'
 import { stepLabel, type Steps } from '../shared/steps'
 import { GROUND_CODE, BUILDING_CODE } from '../shared/mvt-classes'
@@ -12,13 +12,14 @@ import type { DetailGeometry } from '../shared/detail'
 import { rockAt } from '../shared/rock'
 import { rockTintAt } from '../shared/rock-look'
 import { stoneExposure } from './exposed-stone'
+import { windy } from '../shared-scene/gouache'
 import { grassMaterial, rockGeometry, tuftGeometry } from '../shared-scene/epic-scene'
 import { waterBlocked, type WaterProbe } from '../v2/cell-placement'
 import { boxDist, countFor } from '../v2/cell-cover'
 import { rockCapFor } from '../shared/detail'
-import { rowOf } from '../v2/verge-kit'
+import { NO_COVER_BIOMES, rowOf } from '../v2/verge-kit'
 import { vergeOff } from './verge-kit'
-import { CELL_MAX_ROCKS, CELL_MAX_STRIPS, GRASS_SECTOR_M, GRASS_TRIS, grassPriced, grassReach, keepRocks, ROCK_TRIS, rockSites, STRIP_REACH_M, STRIP_ROAD_M, STRIP_TRIS, stripCells, tuftSitesSteps, type RockSite, type StripCell, type Tuft } from '../v2/cell-epic'
+import { CELL_MAX_ROCKS, CELL_MAX_STRIPS, GRASS_SECTOR_M, MEADOW_SECTOR_M, GRASS_BLADES, GRASS_TRIS, MEADOW_TRIS, grassPriced, grassReach, keepRocks, ROCK_TRIS, rockSites, STRIP_REACH_M, STRIP_ROAD_M, STRIP_TRIS, stripCells, tuftSitesSteps, type RockSite, type StripCell, type Tuft } from '../v2/cell-epic'
 import { hash01 } from '../v2/cell-flora'
 import type { CellId } from '../v2/cells'
 import type { DistanceField } from '../v2/distance-field'
@@ -42,8 +43,23 @@ export interface EpicMats {
   dispose(): void
 }
 
-export function createEpicMats(): EpicMats {
-  const grass = grassMaterial({ toon: (o) => new THREE.MeshLambertMaterial(o) })
+/** The tree material owns the shared map. Lower tiers draw only rocks and strips. */
+function meadowMaterial(atlas: THREE.Texture) {
+  const grass = windy(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true, map: atlas, alphaTest: .36 }), .23, 'plant')
+  const previous = grass.onBeforeCompile
+  const key = grass.customProgramCacheKey()
+  grass.onBeforeCompile = (sh, renderer) => {
+    previous.call(grass, sh, renderer)
+    // Let light through the blades. Keep the sky-facing normal on the reverse too.
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nnormal *= faceDirection;')
+  }
+  grass.customProgramCacheKey = () => key + '-ribbon'
+  return grass
+}
+
+export function createEpicMats(atlas: THREE.Texture | null = null): EpicMats {
+  const grass = atlas ? meadowMaterial(atlas) : grassMaterial({ toon: (o) => new THREE.MeshLambertMaterial(o) })
   const rock = new THREE.MeshLambertMaterial({})
   const strips = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })
   for (const m of [grass, rock, strips]) m.userData.shared = true
@@ -57,6 +73,50 @@ export function createEpicMats(): EpicMats {
       strips.dispose()
     },
   }
+}
+
+/** Bent blades with shaded roots and paler sun-catching tips. The instance
+ * colour still comes from the season and the local ground palette. */
+export function meadowGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [], normals: number[] = [], colors: number[] = [], indices: number[] = []
+  const uv: number[] = []
+  for (let i = 0; i < GRASS_BLADES; i++) {
+    const angle = 2.4 * i, dx = Math.cos(angle), dz = Math.sin(angle)
+    const spread = (i + 1) / GRASS_BLADES
+    const h = .54 - .26 * spread + .065 * Math.sin(i * 5)
+    const blade = (t: number, width: number) => {
+      uv.push(.75, .75)
+      const r = spread * (.13 + .24 * t * t)
+      pos.push(dx * r - dz * width + .082 * t * t, h * t, dz * r + dx * width)
+      const lean = .21 + .53 * spread * t
+      normals.push(dx * lean, Math.sqrt(1 - lean * lean), dz * lean)
+      colors.push(.35 + 1.32 * t, .45 + .85 * t, .48 + .36 * t)
+    }
+    const a = i * 5
+    blade(0, -.022); blade(0, .022)
+    blade(.56, -.015); blade(.56, .015)
+    blade(1, 0)
+    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2, a + 2, a + 3, a + 4)
+  }
+  for (let i = 0; i < 3; i++) {
+    const a = pos.length / 3, angle = i * 2.094
+    const dx = Math.cos(angle), dz = Math.sin(angle)
+    for (const t of [0, 1]) for (const side of [-1, 1]) {
+      const r = .09 + .095 * t
+      pos.push(r * dx - side * .47 * dz, t * (.38 + .055 * i) - .08, r * dz + side * .47 * dx)
+      normals.push(dx * .6, .8, dz * .6)
+      colors.push(.28 + 1.2 * t, .38 + .92 * t, .39 + .55 * t)
+      uv.push(.25 + side * .245, .505 + .49 * t)
+    }
+    indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2)
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3))
+  geo.setIndex(indices)
+  return geo
 }
 
 export interface EpicArgs {
@@ -117,6 +177,7 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
   const group = new THREE.Group()
   group.name = 'epic'
   const info: CellEpicInfo = { tufts: 0, rocks: 0, strips: 0, tris: 0, laid: 0, calls: 0, ms: 0 }
+  const enhanced = geometry.enhancedVegetation === true
   const sectors: Sector[] = []
   const uv = tileAffine(cell, ctx)
   const osmCode = rasterProbe(data, uv)
@@ -162,13 +223,17 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
     const grassGround = (x: number, z: number): boolean => {
       if (!owns(x, z)) return false
       const osm = osmCode(x, z)
-      if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.wood || osm === GROUND_CODE.residential || osm === GROUND_CODE.ice) return false
-      if (osm === 0) {
-        const wc = wcAt(x, z)
-        // Untagged: WorldCover grass, cropland or no data (not tree, shrub, built, bare, snow, water, wetland)
+      if (osm === GROUND_CODE.water || osm === BUILDING_CODE || osm === GROUND_CODE.rock || osm === GROUND_CODE.ice) return false
+      const gap = edge(x, z)
+      if (gap < (enhanced ? 1.05 : 1.2)) return false
+      const wc = wcAt(x, z)
+      if (enhanced && (osm === GROUND_CODE.wood || (osm === 0 && wc === 10))) {
+        if (gap > 5 || wc === 50) return false
+      } else if (enhanced && osm === GROUND_CODE.residential) {
+        if (wc !== 30 || gap < 1.8) return false
+      } else if (osm === 0) {
         if (!(wc === 0 || wc === 30 || wc === 40)) return false
       } else if (osm !== GROUND_CODE.grass && osm !== GROUND_CODE.farmland) return false
-      if (edge(x, z) < 1.2) return false
       const y = groundY(x, z)
       if (!Number.isFinite(y) || y > 2800) return false
       if ((y >= 1600 || wcAt(x, z) === 60) && stoneExposure(osm, wcAt(x, z), y, 1, ...ctx.proj.toLngLat(x, z)) > .5) return false
@@ -177,15 +242,16 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
     }
     const tufts = yield* tuftSitesSteps(
       runs.map((r) => ({ track: r.track, half: r.half })),
-      { density: geometry.grassDensity, seed: Math.imul(cell.x, 2654435761) ^ Math.imul(cell.y, 40503) ^ 0x9173, ok: grassGround },
+      { density: geometry.grassDensity, enhanced, seed: Math.imul(cell.x, 2654435761) ^ Math.imul(cell.y, 40503) ^ 0x9173, ok: grassGround },
     )
     info.tufts = tufts.length
     if (tufts.length) {
-      const geo = tuftGeometry()
+      const geo = enhanced ? meadowGeometry() : tuftGeometry()
+      const sectorM = enhanced ? MEADOW_SECTOR_M : GRASS_SECTOR_M
       geo.name = 'epic grass'
       const by = new Map<string, Tuft[]>()
       for (const t of tufts) {
-        const key = `${Math.floor(t.x / GRASS_SECTOR_M)}:${Math.floor(t.z / GRASS_SECTOR_M)}`
+        const key = `${Math.floor(t.x / sectorM)}:${Math.floor(t.z / sectorM)}`
         let l = by.get(key)
         if (!l) by.set(key, (l = []))
         l.push(t)
@@ -215,8 +281,8 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
         sectors.push({ mesh, items: list, ranks: Float32Array.from(list, (t) => t.k), box: [x0, x1, z0, z1], share: 1 })
         info.calls++
       }
-      info.laid += tufts.length * GRASS_TRIS
-      info.tris += grassPriced(tufts.length, runs.reduce((s, r) => s + r.track.total, 0))
+      info.laid += tufts.length * (enhanced ? MEADOW_TRIS : GRASS_TRIS)
+      info.tris += grassPriced(tufts.length, runs.reduce((s, r) => s + r.track.total, 0), enhanced)
     }
   }
 
@@ -394,19 +460,33 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
     })
     stripColour.needsUpdate = true
   }
-  const tuftPaint = (look: GroundLookHandle) => {
+  function* tuftPaint(look: GroundLookHandle): Steps<void> {
+    const high = new THREE.Color()
     for (const sec of sectors) {
-      sec.items.forEach((t, i) => {
+      if (enhanced) {
+        const x = (sec.box[0] + sec.box[2]) / 2, z = (sec.box[1] + sec.box[3]) / 2
+        const biome = look.mixAt(x, z)
+        sec.share = NO_COVER_BIOMES.has(biome.a) && biome.t < .5 ? 0 : (look.lookAt(x, z).tuftShare ?? 1)
+      }
+      for (let i = 0; i < sec.items.length; i++) {
+        if (i % 64 === 0) yield* slice()
+        const t = sec.items[i]
         const lk = look.lookAt(t.x, t.z)
         const pal = lk.tufts.length ? lk.tufts : [lk.grass.low]
-        sec.mesh.setColorAt(i, C.set(pickOf(pal, t.k)).lerp(WHITE.clone().set(lk.grass.high), ((i * 13) % 10) / 20))
-      })
+        if (!enhanced) {
+          sec.mesh.setColorAt(i, C.set(pickOf(pal, t.k)).lerp(high.set(lk.grass.high), ((i * 13) % 10) / 20))
+          continue
+        }
+        // Colour and distance rank must be independent as the sector thins.
+        const hue = (t.k * 37) % 1
+        sec.mesh.setColorAt(i, C.set(pickOf(pal, hue)).lerp(high.set(lk.grass.low), .42 + .36 * hue))
+      }
       if (sec.mesh.instanceColor) sec.mesh.instanceColor.needsUpdate = true
     }
   }
   const first = a.ground?.look
   if (first) {
-    tuftPaint(first)
+    yield* tuftPaint(first)
     stripPaint(first)
   }
   info.ms = performance.now() - t00
@@ -414,7 +494,7 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
   let camZ = Infinity
   const apply = (sec: Sector): number => {
     const d = boxDist(sec.box[0], sec.box[1], sec.box[2], sec.box[3], camX, camZ)
-    const n = countFor(sec.ranks, sec.share * grassReach(d))
+    const n = countFor(sec.ranks, sec.share * grassReach(d, enhanced))
     sec.mesh.count = n
     sec.mesh.visible = n > 0
     return n
@@ -423,7 +503,7 @@ export function* buildCellEpic(a: EpicArgs): Steps<CellEpic> {
     group,
     info,
     *repaint(look) {
-      tuftPaint(look)
+      yield* tuftPaint(look)
       paintRocks(look)
       yield
       stripPaint(look)
